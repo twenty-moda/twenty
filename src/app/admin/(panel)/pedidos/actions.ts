@@ -16,7 +16,7 @@ import { planOrderEmails } from "@/server/services/order-notifications";
 import { parseTrackingInput } from "@/lib/couriers";
 import { changeOrderStatus, getOrderById, getOrderCourier, setOrderTracking, updateInternalNote } from "@/server/services/orders";
 import { culqiFromEnv } from "@/server/services/payments";
-import { issueOrderReceipt, sendOrderReceiptToSunat, setOrderReceiptType } from "@/server/services/order-receipts";
+import { getReceiptOnDelivery, issueOrderReceipt, sendOrderReceiptToSunat, setOrderReceiptType, setReceiptOnDelivery } from "@/server/services/order-receipts";
 import { emailOrderReceipt, type ReceiptEmailResult } from "@/server/services/receipt-emails";
 import { refundOrder, resolvePendingRefund, type RefundResult } from "@/server/services/refunds";
 import { sunatFromEnv } from "@/server/services/sunat";
@@ -176,15 +176,27 @@ export async function saveInternalNoteAction(orderId: string, _: ActionState, fo
 
 const receiptTypeSchema = z.enum(SALE_DOCUMENT_TYPES);
 
-/** Qué comprobante sale al entregar (nota de venta, boleta o factura), mientras no se haya emitido. */
+/**
+ * «Comprobante al entregar» (solo admin): prendido, sale solo al pasar a Entregado; apagado, se emite a mano desde el
+ * pedido (TWENTY registra los pedidos en la caja al verificar el pago).
+ */
+export async function setReceiptOnDeliveryAction(on: boolean): Promise<ActionState> {
+  await requireAdmin();
+  await setReceiptOnDelivery(getDb(), on === true);
+  refresh();
+  return success(on ? "Listo: el comprobante sale solo al pasar a Entregado." : "Listo: al entregar ya no sale ningún comprobante solo.");
+}
+
+/** Qué comprobante sale (nota de venta, boleta o factura), mientras no se haya emitido. */
 export async function setOrderReceiptTypeAction(orderId: string, type: string): Promise<ActionState> {
   await requireOrders();
   const parsed = receiptTypeSchema.safeParse(type);
   if (!parsed.success) return failure("Elige nota de venta, boleta o factura.");
-  const result = await setOrderReceiptType(getDb(), orderId, parsed.data);
+  const db = getDb();
+  const result = await setOrderReceiptType(db, orderId, parsed.data);
   if (!result.ok) return failure(result.message);
   refresh();
-  return success("Listo: ese comprobante sale cuando el pedido pase a Entregado.");
+  return success((await getReceiptOnDelivery(db)) ? "Listo: ese comprobante sale cuando el pedido pase a Entregado." : "Listo: ese es el que sale con «Emitir y enviar».");
 }
 
 /** Mensaje para el panel según cómo quedó el comprobante y su correo. */
@@ -194,7 +206,7 @@ function receiptOutcome(sunat: { status: string | null; message: string | null }
   return email === "sent" ? success("Comprobante emitido y enviado al correo del cliente.") : success("Comprobante emitido.");
 }
 
-/** Emite y manda el comprobante de un pedido ya entregado (si no salió al entregar, o de los entregados antes). */
+/** Emite y manda el comprobante de un pedido ya entregado (con el ajuste apagado, o de los entregados antes del 26/11). */
 export async function issueOrderReceiptAction(orderId: string): Promise<ActionState> {
   await requireOrders();
   const db = getDb();

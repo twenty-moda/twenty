@@ -4,8 +4,10 @@ import { AdminPage, EmptyState, FilterTabs, formatDateTime, Pagination, RefundBa
 import { formatPrice } from "@/lib/money";
 import { formatOrderNumber, ORDER_STATUSES, OPEN_STATUSES, STATUS_INFO, type OrderStatus } from "@/lib/order-status";
 import { getDb } from "@/server/db/client";
+import { getReceiptOnDelivery } from "@/server/services/order-receipts";
 import { countOrdersByStatus, listOrders } from "@/server/services/orders";
 import { requireOrders } from "../../_lib/auth";
+import { ReceiptOnDeliverySwitch } from "./receipt-on-delivery";
 
 // Lista filtrada por la URL (estado, búsqueda, página): se arma en el servidor en cada visita.
 export const instant = false;
@@ -15,7 +17,7 @@ export const metadata: Metadata = { title: "Pedidos" };
 const PAYMENT_LABEL = { yape_plin: "Yape/Plin QR", whatsapp: "WhatsApp", tarjeta: "Tarjeta/Yape (Culqi)" } as const;
 
 export default async function OrdersPage({ searchParams }: PageProps<"/admin/pedidos">) {
-  await requireOrders();
+  const admin = (await requireOrders()).role === "admin";
   const params = await searchParams;
   const q = typeof params.q === "string" ? params.q : undefined;
   const page = Number(params.pagina) || 1;
@@ -23,7 +25,7 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/ped
   const status = estado === "abiertos" || ORDER_STATUSES.includes(estado as OrderStatus) ? (estado as OrderStatus | "abiertos") : undefined;
 
   const db = getDb();
-  const [result, counts] = await Promise.all([listOrders(db, { status, q, page }), countOrdersByStatus(db)]);
+  const [result, counts, receiptOnDelivery] = await Promise.all([listOrders(db, { status, q, page }), countOrdersByStatus(db), getReceiptOnDelivery(db)]);
   const open = OPEN_STATUSES.reduce((s, x) => s + (counts[x] ?? 0), 0);
   const all = Object.values(counts).reduce((s, n) => s + (n ?? 0), 0);
   const href = (patch: Record<string, string | undefined>) => {
@@ -41,7 +43,11 @@ export default async function OrdersPage({ searchParams }: PageProps<"/admin/ped
   ];
 
   return (
-    <AdminPage title="Pedidos" description="Todo lo que llega desde la web. Toca un pedido para atenderlo.">
+    <AdminPage
+      title="Pedidos"
+      description="Todo lo que llega desde la web. Toca un pedido para atenderlo."
+      actions={<ReceiptOnDeliverySwitch on={receiptOnDelivery} canChange={admin} />}
+    >
       <div className="space-y-4">
         <SearchBox placeholder="Buscar por #, nombre, celular o DNI" defaultValue={q} hidden={{ estado }} />
         <FilterTabs items={tabs} />

@@ -1,8 +1,11 @@
 /**
  * Comprobante de los pedidos de la web (pedido de TWENTY, 26/11/2026): «que le llegue al cliente después de poner el
- * pedido como entregado». Al pasar a «Entregado» (desde el panel o por el aviso del courier) se emite el que eligió el
- * cliente en el checkout (boleta o factura), o la nota de venta si el equipo la cambió en el panel, y le llega por
- * correo (`receipt-emails.ts`). Series propias de la web: B006, F006 y NV06.
+ * pedido como entregado». Se emite el que eligió el cliente en el checkout (boleta o factura), o la nota de venta si el
+ * equipo la cambió en el panel, y le llega por correo (`receipt-emails.ts`). Series propias de la web: B006, F006 y NV06.
+ *
+ * Que salga solo al pasar a «Entregado» (desde el panel o por el aviso del courier) es un ajuste, **apagado** si no se
+ * prendió (pedido de TWENTY, 01/12/2026): registran el pedido en la caja el día que verifican el pago y salía dos veces.
+ * Apagado, se emite a mano desde el pedido entregado («Emitir y enviar»).
  *
  * Boleta y factura van a SUNAT como las de la tienda (`emitDocument`, `Idempotency-Key` = id del comprobante): si
  * queda pendiente se reintenta con la venta siguiente del POS y con el cron diario. Un pedido entregado ya no se
@@ -12,7 +15,7 @@ import { asc, eq, sql } from "drizzle-orm";
 import { checkCustomer, SALE_DOCUMENT_TYPES, type PosDocumentType } from "@/lib/pos";
 import { orderReceiptAmounts, orderReceiptType } from "@/lib/order-receipts";
 import type { Db } from "../db/client";
-import { orderDocumentSeries, orderReceipts, orders } from "../db/schema";
+import { orderDocumentSeries, orderReceipts, orders, settings } from "../db/schema";
 import { getOrderById, type StatusChange } from "./orders";
 import { emitDocument, freeSeries } from "./pos";
 import { salePayload, type SunatClient } from "./sunat";
@@ -22,6 +25,22 @@ type Fail = { ok: false; message: string };
 
 /** Las series de la web empiezan en 06 (la tienda de Gamarra usa 05; Insaga, 03 y 04). */
 const FIRST_WEB_SERIES = 6;
+
+/** Clave en `settings` del ajuste «Comprobante al entregar» (`true` = sale solo al entregar). */
+const ON_DELIVERY_KEY = "orderReceiptOnDelivery";
+
+/** Si el comprobante sale solo al pasar a «Entregado». Sin ajuste guardado, no. */
+export async function getReceiptOnDelivery(db: Db): Promise<boolean> {
+  const [row] = await db.select({ value: settings.value }).from(settings).where(eq(settings.key, ON_DELIVERY_KEY)).limit(1);
+  return row?.value === true;
+}
+
+export async function setReceiptOnDelivery(db: Db, on: boolean): Promise<void> {
+  await db
+    .insert(settings)
+    .values({ key: ON_DELIVERY_KEY, value: on })
+    .onConflictDoUpdate({ target: settings.key, set: { value: on, updatedAt: new Date() } });
+}
 
 async function takeOrderNumber(tx: Tx, type: PosDocumentType): Promise<{ series: string; number: number }> {
   const [taken] = await tx
@@ -125,12 +144,13 @@ export async function issueOrderReceipt(db: Db, orderId: string, client: SunatCl
 }
 
 /**
- * Al pasar a «Entregado» se emite el comprobante. Los errores quedan en el log (el pedido ya cambió de estado); desde
- * el panel se emite o se reintenta.
+ * Al pasar a «Entregado» se emite el comprobante, si el ajuste «Comprobante al entregar» está prendido. Los errores
+ * quedan en el log (el pedido ya cambió de estado); desde el panel se emite o se reintenta.
  */
 export async function receiptForStatusChange(db: Db, change: Pick<StatusChange, "orderId" | "to">, client: SunatClient | null): Promise<void> {
   if (change.to !== "entregado") return;
   try {
+    if (!(await getReceiptOnDelivery(db))) return;
     const result = await issueOrderReceipt(db, change.orderId, client);
     if (!result.ok) console.warn("[comprobante web] no se emitió:", result.message);
   } catch (error) {

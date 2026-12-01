@@ -17,7 +17,7 @@ import { Suspense } from "react";
 import { getDb } from "@/server/db/client";
 import { emailConfigured } from "@/server/services/email";
 import { orderReceiptType } from "@/lib/order-receipts";
-import { getOrderReceipt, type OrderReceipt } from "@/server/services/order-receipts";
+import { getOrderReceipt, getReceiptOnDelivery, type OrderReceipt } from "@/server/services/order-receipts";
 import { getOrderByNumber } from "@/server/services/orders";
 import { listPaymentProofs } from "@/server/services/payment-proofs";
 import { listOrderPayments } from "@/server/services/payments";
@@ -47,7 +47,12 @@ export default async function AdminOrderPage({ params }: PageProps<"/admin/pedid
   const db = getDb();
   const order = await getOrderByNumber(db, n);
   if (!order) notFound();
-  const [paymentRows, proofs, receipt] = await Promise.all([listOrderPayments(db, order.id), listPaymentProofs(db, order.id), getOrderReceipt(db, order.id)]);
+  const [paymentRows, proofs, receipt, receiptOnDelivery] = await Promise.all([
+    listOrderPayments(db, order.id),
+    listPaymentProofs(db, order.id),
+    getOrderReceipt(db, order.id),
+    getReceiptOnDelivery(db),
+  ]);
   const refundOptions = await getRefundOptions(db, order, paymentRows, Boolean(process.env.CULQI_SECRET_KEY));
   // Prendas devueltas por agotadas (también las de devoluciones sin confirmar).
   const soldOut = soldOutUnits(order.refunds);
@@ -328,6 +333,7 @@ export default async function AdminOrderPage({ params }: PageProps<"/admin/pedid
               <OrderReceiptPanel
                 orderId={order.id}
                 delivered={order.status === "entregado"}
+                onDelivery={receiptOnDelivery}
                 type={orderReceiptType(order)}
                 canFactura={Boolean(order.ruc && order.businessName)}
                 email={order.email}

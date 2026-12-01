@@ -24,7 +24,9 @@ const choiceClass = (selected: boolean) =>
 type Props = {
   orderId: string;
   delivered: boolean;
-  /** El que sale al entregar (lo del checkout o lo que eligió el equipo). */
+  /** Ajuste «Comprobante al entregar»: si sale solo al pasar a Entregado. */
+  onDelivery: boolean;
+  /** El que sale (lo del checkout o lo que eligió el equipo). */
   type: PosDocumentType;
   /** El cliente puso RUC y razón social en el checkout. */
   canFactura: boolean;
@@ -33,10 +35,11 @@ type Props = {
 };
 
 /**
- * Comprobante del pedido: antes de emitirlo se elige cuál (boleta, factura o nota de venta) y sale solo al pasar a
- * «Entregado»; después, su estado en SUNAT, el PDF y el correo al cliente.
+ * Comprobante del pedido: antes de emitirlo se elige cuál (boleta, factura o nota de venta). Sale solo al pasar a
+ * «Entregado» si el ajuste «Comprobante al entregar» está prendido; si no, con «Emitir y enviar» del pedido entregado.
+ * Después, su estado en SUNAT, el PDF y el correo al cliente.
  */
-export function OrderReceiptPanel({ orderId, delivered, type, canFactura, email, receipt }: Props) {
+export function OrderReceiptPanel({ orderId, delivered, onDelivery, type, canFactura, email, receipt }: Props) {
   const [state, setState] = useState<ActionState>(idle);
   const [pending, startTransition] = useTransition();
   const run = (action: () => Promise<ActionState>) => startTransition(async () => setState(await action()));
@@ -44,7 +47,7 @@ export function OrderReceiptPanel({ orderId, delivered, type, canFactura, email,
   if (!receipt) {
     return (
       <div className="space-y-3">
-        <div role="group" aria-label="Comprobante que sale al entregar" className="grid grid-cols-3 gap-2">
+        <div role="group" aria-label="Comprobante del pedido" className="grid grid-cols-3 gap-2">
           {OPTIONS.map((o) => (
             <button
               key={o.value}
@@ -59,13 +62,17 @@ export function OrderReceiptPanel({ orderId, delivered, type, canFactura, email,
           ))}
         </div>
         <p className="text-xs text-subtle">
-          {delivered
-            ? "El pedido ya está entregado: emítelo aquí y le llega al cliente por correo."
-            : "Sale solo cuando el pedido pase a Entregado y le llega al cliente por correo."}
+          {onDelivery
+            ? delivered
+              ? "El pedido ya está entregado: emítelo aquí y le llega al cliente por correo."
+              : "Sale solo cuando el pedido pase a Entregado y le llega al cliente por correo."
+            : delivered
+              ? "No salió solo al entregar. Emítelo solo si este pedido no se registró en la caja: le llega al cliente por correo."
+              : "No sale solo al entregar («Comprobante al entregar» está apagado en Pedidos). Si el pedido no se registra en la caja, emítelo aquí cuando esté entregado."}
           {canFactura ? "" : " Factura: el cliente no puso RUC en el checkout."}
         </p>
         {delivered ? (
-          <button type="button" disabled={pending} onClick={() => run(() => issueOrderReceiptAction(orderId))} className={buttonClass("primary")}>
+          <button type="button" disabled={pending} onClick={() => run(() => issueOrderReceiptAction(orderId))} className={buttonClass(onDelivery ? "primary" : "secondary")}>
             {pending ? "Emitiendo…" : "Emitir y enviar"}
           </button>
         ) : null}

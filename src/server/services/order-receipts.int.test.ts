@@ -8,7 +8,8 @@ const { getDb, closeDb } = await import("../db/client");
 const schema = await import("../db/schema");
 const { placeOrder, changeOrderStatus } = await import("./orders");
 const { refundOrder } = await import("./refunds");
-const { getOrderReceipt, issueOrderReceipt, receiptForStatusChange, retryPendingOrderReceipts, setOrderReceiptType } = await import("./order-receipts");
+const { getOrderReceipt, getReceiptOnDelivery, issueOrderReceipt, receiptForStatusChange, retryPendingOrderReceipts, setOrderReceiptType, setReceiptOnDelivery } =
+  await import("./order-receipts");
 const { emailOrderReceipt, emailPendingOrderReceipts } = await import("./receipt-emails");
 const { freeSeries } = await import("./pos");
 const { getOnlineWarehouseId } = await import("./stock");
@@ -100,13 +101,39 @@ beforeEach(async () => {
   await db.execute(sql`TRUNCATE order_receipts, order_document_series, document_series, cash_sessions, refunds, refund_items, payments,
     order_status_history, order_items, orders, customers CASCADE`);
   await db.update(schema.productVariants).set({ stock: 100 }).where(eq(schema.productVariants.id, variantId));
+  // Salvo en su test, con «Comprobante al entregar» prendido.
+  await setReceiptOnDelivery(db, true);
 });
 
 afterAll(async () => {
+  await db.delete(schema.settings).where(eq(schema.settings.key, "orderReceiptOnDelivery"));
   await closeDb();
 });
 
 describe("comprobante de los pedidos de la web", () => {
+  it("«Comprobante al entregar» apagado (lo que hay si nunca se prendió): al entregar no sale nada, pero se emite a mano", async () => {
+    await db.delete(schema.settings).where(eq(schema.settings.key, "orderReceiptOnDelivery"));
+    expect(await getReceiptOnDelivery(db)).toBe(false);
+    const order = await sentOrder();
+    const { client, calls } = fakeSunat();
+    await receiptForStatusChange(db, await deliver(order.orderId), client);
+    expect(await getOrderReceipt(db, order.orderId)).toBeNull();
+    expect(calls).toHaveLength(0);
+    await withMail(async (sent) => {
+      expect(await emailPendingOrderReceipts(db, site)).toEqual({ checked: 0, sent: 0 });
+      expect(sent).toHaveLength(0);
+    });
+
+    // Desde el pedido («Emitir y enviar») sí sale.
+    expect(await issueOrderReceipt(db, order.orderId, client)).toMatchObject({ ok: true, created: true, status: "aceptado" });
+    expect(await getOrderReceipt(db, order.orderId)).toMatchObject({ documentType: "boleta", series: "B006", number: 1 });
+
+    await setReceiptOnDelivery(db, false);
+    expect(await getReceiptOnDelivery(db)).toBe(false);
+    await setReceiptOnDelivery(db, true);
+    expect(await getReceiptOnDelivery(db)).toBe(true);
+  });
+
   it("al entregar sale la boleta B006 a SUNAT (una sola, aunque se repita) y llega al correo del pedido con el PDF", async () => {
     const order = await sentOrder();
     expect(await issueOrderReceipt(db, order.orderId, fakeSunat().client)).toEqual({ ok: false, message: "El comprobante sale cuando el pedido está entregado." });

@@ -10,8 +10,9 @@ import { sunatFromEnv } from "./services/sunat";
  * Manda los emails de pedidos después de responder (con `after`): no demoran el checkout ni el panel, y si Resend
  * falla solo queda en el log. Los eventos van uno tras otro para no pasar el límite de envíos por segundo.
  *
- * Todo cambio de estado pasa por aquí, así que también el comprobante: al entregar se emite (antes del email de
- * «entregado», para darle a SUNAT unos segundos) y le llega al cliente después; al anular, se pide su baja.
+ * Todo cambio de estado pasa por aquí, así que también el comprobante: al entregar se emite si el ajuste «Comprobante
+ * al entregar» está prendido (antes del email de «entregado», para darle a SUNAT unos segundos) y le llega al cliente
+ * después.
  */
 export function notifyAfterResponse(...events: OrderEvent[]) {
   if (!events.length) return;
