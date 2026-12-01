@@ -122,6 +122,20 @@ describe("catálogo", () => {
     await db.update(schema.productVariants).set({ stock: 0 }).where(eq(schema.productVariants.id, ids.shirtM));
     expect((await listProductCards(db)).find((c) => c.slug === "conjunto-lino")?.inStock).toBe(false);
   });
+
+  it("cada color de la tarjeta trae su primera foto (para el filtro por color); los del conjunto no", async () => {
+    await db.insert(schema.productImages).values([
+      { productId: ids.shirt, colorId: ids.color, path: "item/camisa-negro-2.webp", position: 1 },
+      { productId: ids.shirt, colorId: ids.color, path: "item/camisa-negro-1.webp", position: 0 },
+    ]);
+    try {
+      const cards = await listProductCards(db);
+      expect(cards.find((c) => c.slug === "camisa-lino")?.colors).toEqual([expect.objectContaining({ slug: "negro", image: "item/camisa-negro-1.webp" })]);
+      expect(cards.find((c) => c.slug === "conjunto-lino")?.colors.map((c) => c.image)).toEqual([null, null]);
+    } finally {
+      await db.delete(schema.productImages).where(eq(schema.productImages.productId, ids.shirt));
+    }
+  });
 });
 
 describe("pedido con conjunto", () => {

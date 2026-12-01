@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ProductCard } from "@/server/services/catalog";
-import { applyFilters, buildFacets, countActiveFilters, EMPTY_FILTERS, parseFilters, serializeFilters } from "./catalog-filters";
+import { applyFilters, buildFacets, cardColor, countActiveFilters, EMPTY_FILTERS, parseFilters, serializeFilters } from "./catalog-filters";
 
 function card(overrides: Partial<ProductCard> & Pick<ProductCard, "slug" | "name">): ProductCard {
   return {
@@ -12,7 +12,7 @@ function card(overrides: Partial<ProductCard> & Pick<ProductCard, "slug" | "name
     hasPriceRange: false,
     image: null,
     hoverImage: null,
-    colors: [{ slug: "negro", name: "Negro", hex: "#000000", inStock: true }],
+    colors: [{ slug: "negro", name: "Negro", hex: "#000000", inStock: true, image: null }],
     sizes: ["28", "30"],
     inStock: true,
     isFeatured: false,
@@ -34,8 +34,8 @@ const cards = [
     fit: { slug: "slim-fit", name: "Slim Fit" },
     priceCents: 3000,
     colors: [
-      { slug: "blanco", name: "Blanco", hex: "#ffffff", inStock: true },
-      { slug: "negro", name: "Negro", hex: "#000000", inStock: false },
+      { slug: "blanco", name: "Blanco", hex: "#ffffff", inStock: true, image: null },
+      { slug: "negro", name: "Negro", hex: "#000000", inStock: false, image: null },
     ],
     sizes: ["M", "L"],
   }),
@@ -43,7 +43,7 @@ const cards = [
     slug: "agotado",
     name: "Jacket Cuerina",
     category: { slug: "jacket", name: "Jacket" },
-    colors: [{ slug: "negro", name: "Negro", hex: "#000000", inStock: false }],
+    colors: [{ slug: "negro", name: "Negro", hex: "#000000", inStock: false, image: null }],
     sizes: [],
     inStock: false,
     priceCents: 10000,
@@ -108,5 +108,37 @@ describe("buildFacets", () => {
 describe("countActiveFilters", () => {
   it("no cuenta la categoría ni la búsqueda", () => {
     expect(countActiveFilters(parseFilters(new URLSearchParams("q=x&categoria=polos&talla=M,L&precio=50-80")))).toBe(3);
+  });
+});
+
+describe("cardColor", () => {
+  const polo = card({
+    slug: "polo-boxy",
+    name: "Polo Boxy Fit Básico",
+    image: { path: "item/polo-negro.webp", alt: "Polo Boxy Fit Básico" },
+    colors: [
+      { slug: "negro", name: "Negro", hex: "#000000", inStock: true, image: "item/polo-negro.webp" },
+      { slug: "blanco", name: "Blanco", hex: "#ffffff", inStock: false, image: "item/polo-blanco.webp" },
+      { slug: "verde-botella", name: "Verde Botella", hex: null, inStock: true, image: "item/polo-verde.webp" },
+      { slug: "beige", name: "Beige", hex: "#d8c8a8", inStock: true, image: null },
+    ],
+  });
+  const filters = (query: string) => parseFilters(new URLSearchParams(query));
+
+  it("con el filtro de color, el primero elegido que tiene stock y foto", () => {
+    expect(cardColor(polo, filters("color=blanco,verde-botella"))?.slug).toBe("verde-botella");
+    expect(cardColor(polo, filters("color=beige"))).toBeNull(); // sin foto: queda la de siempre
+    expect(cardColor(polo, filters("color=blanco"))).toBeNull(); // agotado: la prenda ni sale en el filtro
+  });
+
+  it("sin filtro de color, el que nombra la búsqueda", () => {
+    expect(cardColor(polo, filters("q=polo verde"))?.slug).toBe("verde-botella");
+    expect(cardColor(polo, filters("q=BLANCO"))?.slug).toBe("blanco");
+    expect(cardColor(polo, filters("q=polo boxy"))).toBeNull();
+    expect(cardColor(polo, filters(""))).toBeNull();
+  });
+
+  it("el filtro de color manda sobre la búsqueda", () => {
+    expect(cardColor(polo, filters("q=blanco&color=negro"))?.slug).toBe("negro");
   });
 });

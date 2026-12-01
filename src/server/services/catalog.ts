@@ -33,7 +33,8 @@ export type ProductCard = {
   hasPriceRange: boolean;
   image: ImageRef | null;
   hoverImage: ImageRef | null;
-  colors: { slug: string; name: string; hex: string | null; inStock: boolean }[];
+  /** `image`: la primera foto de ese color (la tarjeta la muestra si se filtra o busca ese color). Null en los conjuntos. */
+  colors: { slug: string; name: string; hex: string | null; inStock: boolean; image: string | null }[];
   /** Tallas con stock. */
   sizes: string[];
   inStock: boolean;
@@ -217,8 +218,8 @@ export async function listProductCards(db: Db, now = new Date()): Promise<Produc
   const variantsByProduct = group(variantRows);
   const imagesByProduct = group(imageRows);
 
-  /** Colores (en orden, con o sin stock) y tallas con stock de un grupo de variantes. */
-  const options = (variants: typeof variantRows) => {
+  /** Colores (en orden, con o sin stock, con su primera foto si se pasa `imageOf`) y tallas con stock de un grupo de variantes. */
+  const options = (variants: typeof variantRows, imageOf: (colorId: string) => string | null = () => null) => {
     const colorOrder: string[] = [];
     const colorStock = new Map<string, boolean>();
     for (const v of variants) {
@@ -232,7 +233,7 @@ export async function listProductCards(db: Db, now = new Date()): Promise<Produc
       sizesInStock,
       colors: colorOrder.map((id) => {
         const c = colorById.get(id)!;
-        return { slug: c.slug, name: c.name, hex: c.hex, inStock: colorStock.get(id) ?? false };
+        return { slug: c.slug, name: c.name, hex: c.hex, inStock: colorStock.get(id) ?? false, image: imageOf(id) };
       }),
     };
   };
@@ -282,7 +283,8 @@ export async function listProductCards(db: Db, now = new Date()): Promise<Produc
     const maxPrice = Math.max(...variants.map((v) => v.priceCents));
     const cheapest = variants.filter((v) => v.priceCents === minPrice);
     const compareAt = Math.max(0, ...cheapest.map((v) => v.compareAtPriceCents ?? 0)) || null;
-    const { colorOrder, colorStock, sizesInStock, colors: cardColors } = options(variants);
+    const imageOf = (colorId: string) => images.find((i) => i.colorId === colorId)?.path ?? null;
+    const { colorOrder, colorStock, sizesInStock, colors: cardColors } = options(variants, imageOf);
 
     // Foto principal: la del primer color con stock (o la primera que haya).
     const leadColor = colorOrder.find((id) => colorStock.get(id)) ?? colorOrder[0];

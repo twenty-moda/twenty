@@ -6,6 +6,7 @@ import { useState } from "react";
 import {
   applyFilters,
   buildFacets,
+  cardColor,
   countActiveFilters,
   EMPTY_FILTERS,
   parseFilters,
@@ -175,7 +176,13 @@ export function CatalogBrowser({ products, categories, showPromos }: CatalogBrow
         <ul className="grid grid-cols-2 gap-x-3 gap-y-7 px-4 pt-4 md:grid-cols-3 lg:grid-cols-4 lg:gap-x-4 lg:px-6 2xl:grid-cols-5">
           {results.map((product, i) => (
             <li key={product.id} className="reveal">
-              <ProductCard product={product} eager={i < 4} morph sizes="(min-width: 1536px) 20vw, (min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw" />
+              <ProductCard
+                product={product}
+                color={cardColor(product, filters)}
+                eager={i < 4}
+                morph
+                sizes="(min-width: 1536px) 20vw, (min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw"
+              />
             </li>
           ))}
         </ul>

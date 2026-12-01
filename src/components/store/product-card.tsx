@@ -13,6 +13,8 @@ type ProductCardProps = {
   className?: string;
   /** La foto "vuela" hasta la ficha al abrirla. Solo si el producto aparece una vez en la página (el nombre debe ser único). */
   morph?: boolean;
+  /** Color filtrado o buscado (`cardColor`): la tarjeta muestra su foto y la ficha abre en ese color. */
+  color?: ProductCardData["colors"][number] | null;
 };
 
 /** Nombre compartido entre la foto de la tarjeta y la galería de la ficha. */
@@ -28,31 +30,43 @@ function Morph({ name, enabled, children }: { name: string; enabled: boolean; ch
   );
 }
 
-export function ProductCard({ product, eager = false, sizes = "(min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw", className, morph = false }: ProductCardProps) {
+export function ProductCard({
+  product,
+  eager = false,
+  sizes = "(min-width: 1024px) 25vw, (min-width: 768px) 33vw, 50vw",
+  className,
+  morph = false,
+  color = null,
+}: ProductCardProps) {
   const colorCount = product.colors.length;
+  // Con otro color que el de la portada, su foto y sin la segunda al pasar el mouse (es de la portada).
+  const recolored = color?.image && color.image !== product.image?.path ? { path: color.image, alt: `${product.name} ${color.name}` } : null;
+  const image = recolored ?? product.image;
+  const hoverImage = recolored ? null : product.hoverImage;
+  const href = color?.image ? `/product/${product.slug}?color=${encodeURIComponent(color.slug)}` : `/product/${product.slug}`;
   return (
     <article className={cn("group relative", className)}>
       {/* prefetch: trae la ficha completa (es estática, sale del CDN): se abre al instante y la foto puede "volar". */}
-      <Link href={`/product/${product.slug}`} prefetch className="block transition-transform duration-200 focus-visible:outline-offset-4 active:scale-[0.98]">
+      <Link href={href} prefetch className="block transition-transform duration-200 focus-visible:outline-offset-4 active:scale-[0.98]">
         <Morph name={productMorphName(product.slug)} enabled={morph}>
           <div className="relative aspect-3/4 overflow-hidden rounded-lg bg-raised">
-            {product.image ? (
+            {image ? (
               <Image
-                src={product.image.path}
-                alt={product.image.alt}
+                src={image.path}
+                alt={image.alt}
                 fill
                 sizes={sizes}
                 loading={eager ? "eager" : "lazy"}
                 className={cn(
                   "object-cover transition duration-700 ease-out md:group-hover:scale-[1.04]",
-                  product.hoverImage && "md:group-hover:opacity-0",
+                  hoverImage && "md:group-hover:opacity-0",
                   !product.inStock && "opacity-50",
                 )}
               />
             ) : null}
-            {product.hoverImage ? (
+            {hoverImage ? (
               <Image
-                src={product.hoverImage.path}
+                src={hoverImage.path}
                 alt=""
                 fill
                 sizes={sizes}

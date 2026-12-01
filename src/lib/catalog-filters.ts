@@ -1,4 +1,5 @@
 import type { ProductCard } from "@/server/services/catalog";
+import { colorInQuery } from "./search";
 import { compareSizes } from "./sizes";
 import { matchesAllWords } from "./slug";
 
@@ -117,6 +118,15 @@ export function applyFilters(cards: ProductCard[], filters: CatalogFilters): Pro
     default:
       return result; // ya vienen en el orden recomendado
   }
+}
+
+/**
+ * El color cuya foto muestra la tarjeta: con el filtro de color, el primero con stock de los elegidos; si no, el que
+ * nombra la búsqueda ("polo blanco"). Null = la foto de siempre (la del primer color con stock).
+ */
+export function cardColor(card: ProductCard, filters: Pick<CatalogFilters, "colores" | "q">): ProductCard["colors"][number] | null {
+  if (filters.colores.length) return card.colors.find((c) => c.inStock && c.image && filters.colores.includes(c.slug)) ?? null;
+  return colorInQuery(card.colors, filters.q);
 }
 
 export type Facets = {

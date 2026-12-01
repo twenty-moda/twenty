@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { catalogUrl } from "@/lib/links";
 import { formatPrice } from "@/lib/money";
-import { searchEntries, type SearchEntry } from "@/lib/search";
+import { colorInQuery, searchEntries, type SearchEntry } from "@/lib/search";
 import type { CategoryLink } from "@/server/services/catalog";
 import { Sheet } from "../ui/sheet";
 
@@ -114,23 +114,32 @@ export function SearchPanel({ open, onClose, categories, showPromos }: SearchPan
               {results.length} {results.length === 1 ? "resultado" : "resultados"}
             </p>
             <ul className="divide-y divide-line">
-              {results.slice(0, 8).map((r) => (
-                <li key={r.slug}>
-                  <Link href={`/product/${r.slug}`} onClick={close} className="flex items-center gap-3 py-3">
-                    <span className="relative aspect-3/4 w-12 shrink-0 overflow-hidden rounded bg-raised">
-                      {r.image ? <Image src={r.image} alt="" fill sizes="48px" className="object-cover" /> : null}
-                    </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-sm">{r.name}</span>
-                      <span className="block text-xs text-muted">
-                        {r.category}
-                        {r.fit ? ` · ${r.fit}` : ""}
+              {results.slice(0, 8).map((r) => {
+                // "polo blanco": la foto del blanco y la ficha abre en ese color.
+                const color = colorInQuery(r.colorPhotos, query);
+                const image = color?.image ?? r.image;
+                return (
+                  <li key={r.slug}>
+                    <Link
+                      href={color ? `/product/${r.slug}?color=${encodeURIComponent(color.slug)}` : `/product/${r.slug}`}
+                      onClick={close}
+                      className="flex items-center gap-3 py-3"
+                    >
+                      <span className="relative aspect-3/4 w-12 shrink-0 overflow-hidden rounded bg-raised">
+                        {image ? <Image src={image} alt="" fill sizes="48px" className="object-cover" /> : null}
                       </span>
-                    </span>
-                    <span className="text-sm font-semibold">{r.inStock ? formatPrice(r.priceCents) : "Agotado"}</span>
-                  </Link>
-                </li>
-              ))}
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-sm">{r.name}</span>
+                        <span className="block text-xs text-muted">
+                          {r.category}
+                          {r.fit ? ` · ${r.fit}` : ""}
+                        </span>
+                      </span>
+                      <span className="text-sm font-semibold">{r.inStock ? formatPrice(r.priceCents) : "Agotado"}</span>
+                    </Link>
+                  </li>
+                );
+              })}
             </ul>
             {results.length > 8 ? (
               <Link
