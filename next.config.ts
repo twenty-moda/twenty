@@ -60,6 +60,12 @@ const nextConfig: NextConfig = {
   // invalidado por tag desde el admin (updateTag / revalidateTag).
   cacheComponents: true,
   partialPrefetching: true,
+  // Por defecto Next trata a los bots de vista previa (facebookexternalhit, WhatsApp, Bingbot, Twitterbot, Slackbot…)
+  // como "HTML-limited": Vercel les salta la página guardada (`X-Vercel-Cache: BYPASS`) y cada visita la arma de cero,
+  // leyendo todo el catálogo de Neon. Facebook pide la portada ~20 veces por hora y eso no dejaba dormir a la BD
+  // (30/11/2026). Aquí no hay metadata que dependa del request (con Cache Components el build lo exige), así que la
+  // página guardada ya trae title y og:* en el <head>: un patrón que ningún user agent contiene los deja usar el caché.
+  htmlLimitedBots: /twenty-sin-bots-html-limitados/,
   images: {
     // Las fotos ya son WebP y se sirven desde R2/S3 con CDN. No usamos el optimizador de Vercel.
     loader: "custom",
