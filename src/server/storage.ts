@@ -10,6 +10,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { AwsClient } from "aws4fetch";
 import sharp from "sharp";
+import { hasMini, MINI_WIDTH, miniKey } from "@/lib/image-mini";
 
 const MAX_SIZE = 1600;
 /** Cada archivo tiene un nombre único (nunca se sobrescribe), así que puede quedar en caché un año. */
@@ -91,6 +92,11 @@ const decodeXml = (text: string) =>
 
 export class InvalidImageError extends Error {}
 
+/** Copia chica de una foto de producto para las miniaturas (`src/lib/image-mini.ts`). */
+export async function makeMini(image: Buffer): Promise<Buffer> {
+  return sharp(image, { limitInputPixels: 50_000_000 }).resize({ width: MINI_WIDTH, withoutEnlargement: true }).webp({ quality: 75 }).toBuffer();
+}
+
 /**
  * Convierte y guarda una imagen. Devuelve la ruta relativa al almacenamiento (p. ej. "item/TMW-0001-a1b2c3d4.webp"),
  * que es lo que se guarda en la BD. `baseName` debe ser único (quien llama le agrega un sufijo al azar).
@@ -113,6 +119,8 @@ export async function saveImage(input: ArrayBuffer | Buffer, folder: string, bas
     .replace(/^-+|-+$/g, "")
     .slice(0, 80);
   const key = `${folder}/${safeName || "imagen"}.webp`;
+  // La copia chica va primero: si falla, la ruta no llega a la BD y la tienda nunca pide una miniatura que no existe.
+  if (hasMini(key)) await putMedia(miniKey(key), await makeMini(webp), "image/webp");
   await putMedia(key, webp, "image/webp");
   return key;
 }
