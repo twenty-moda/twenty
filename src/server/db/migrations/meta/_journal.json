@@ -239,6 +239,13 @@
       "when": 1795725096598,
       "tag": "0033_order-receipts",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796150318292,
+      "tag": "0034_stock-holds",
+      "breakpoints": true
     }
   ]
 }

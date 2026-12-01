@@ -1,7 +1,8 @@
 /**
  * Quién ve qué en el panel (pedido de TWENTY, 08/11/2026: dos perfiles de vendedor además del admin).
  * - admin: todo.
- * - vendedor («Solo tienda»): punto de venta (solo venta en tienda), caja, gastos, comprobantes, cotizaciones y guías.
+ * - vendedor («Solo tienda»): punto de venta (solo venta en tienda), caja, gastos, comprobantes, cotizaciones, guías y
+ *   prendas falladas (separar, volver a la venta y dar de baja; pedido de TWENTY, 01/12/2026).
  * - vendedor_virtual («Tienda y web»): lo mismo, puede marcar una venta como virtual (WhatsApp, redes) y atiende los
  *   pedidos de la web. En la BD los valores siguen siendo los de antes (vendedor, vendedor_virtual).
  * Lo usan el menú (cliente) y los `require…` del servidor.
@@ -19,7 +20,7 @@ export const PANEL_ROLE_LABEL: Record<PanelRole, string> = {
 
 export const PANEL_ROLE_HINT: Record<PanelRole, string> = {
   admin: "Todo el panel: pedidos, productos, inventario, reportes, contenido y equipo. Puede recibir los avisos de pedidos por correo.",
-  vendedor: "Venta presencial: punto de venta, su caja, gastos, comprobantes, cotizaciones y guías. No anula ventas.",
+  vendedor: "Venta presencial: punto de venta, su caja, gastos, comprobantes, cotizaciones, guías y prendas falladas. No anula ventas.",
   vendedor_virtual: "Venta presencial y virtual: todo lo de «Solo tienda», marca sus ventas por WhatsApp o redes como virtuales y atiende los pedidos de la web.",
 };
 

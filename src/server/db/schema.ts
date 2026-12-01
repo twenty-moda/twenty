@@ -251,6 +251,9 @@ export const stockMovementType = pgEnum("stock_movement_type", [
   "conteo",
   "devolucion_proveedor",
   "devolucion_cliente",
+  // Prendas falladas (01/12/2026): se separan de la venta y vuelven cuando se arreglan.
+  "separada",
+  "vuelve_a_venta",
 ]);
 
 /** Kardex: cada cambio de stock de una variante en un almacén, con el saldo que dejó. */
@@ -303,6 +306,58 @@ export const stockOperations = pgTable(
     createdAt: timestamps.createdAt,
   },
   (t) => [index("stock_operations_created_idx").on(t.createdAt)],
+);
+
+export const stockHoldReason = pgEnum("stock_hold_reason", ["falla", "otro"]);
+export const stockHoldActionKind = pgEnum("stock_hold_action_kind", ["vuelve", "baja"]);
+
+/**
+ * Prendas falladas (pedido de TWENTY, 01/12/2026): prendas que se separan de la venta por una falla u otro motivo.
+ * Separarlas baja el stock (`separada`); después vuelven a la venta (`vuelve_a_venta`) o se dan de baja (no mueve
+ * stock: ya salió). Separadas ahora = `quantity − returned_quantity − written_off_quantity`.
+ */
+export const stockHolds = pgTable(
+  "stock_holds",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    variantId: uuid()
+      .notNull()
+      .references(() => productVariants.id, { onDelete: "cascade" }),
+    warehouseId: uuid()
+      .notNull()
+      .references(() => warehouses.id, { onDelete: "restrict" }),
+    reason: stockHoldReason().notNull(),
+    /** Qué tiene la prenda (obligatorio con «otro motivo»). */
+    note: text(),
+    quantity: integer().notNull(),
+    returnedQuantity: integer().notNull().default(0),
+    writtenOffQuantity: integer().notNull().default(0),
+    /** Quién la separó. */
+    userId: uuid().references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [
+    index("stock_holds_created_idx").on(t.createdAt),
+    index("stock_holds_variant_idx").on(t.variantId),
+    check("stock_holds_quantity_positive", sql`${t.quantity} > 0`),
+    check("stock_holds_resolved_range", sql`${t.returnedQuantity} >= 0 and ${t.writtenOffQuantity} >= 0 and ${t.returnedQuantity} + ${t.writtenOffQuantity} <= ${t.quantity}`),
+  ],
+);
+
+/** Lo que se hizo con una prenda separada: volvió a la venta o se dio de baja, cuántas y quién. */
+export const stockHoldActions = pgTable(
+  "stock_hold_actions",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    holdId: uuid()
+      .notNull()
+      .references(() => stockHolds.id, { onDelete: "cascade" }),
+    kind: stockHoldActionKind().notNull(),
+    quantity: integer().notNull(),
+    userId: uuid().references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("stock_hold_actions_hold_idx").on(t.holdId), check("stock_hold_actions_quantity_positive", sql`${t.quantity} > 0`)],
 );
 
 // ─── Tienda: punto de venta y caja ───────────────────────────────────────────

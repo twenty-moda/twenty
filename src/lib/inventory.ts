@@ -31,6 +31,8 @@ export const MOVEMENT_TYPES = [
   "conteo",
   "devolucion_proveedor",
   "devolucion_cliente",
+  "separada",
+  "vuelve_a_venta",
 ] as const;
 export type MovementType = (typeof MOVEMENT_TYPES)[number];
 
@@ -47,6 +49,17 @@ export const MOVEMENT_LABEL: Record<MovementType, string> = {
   conteo: "Conteo",
   devolucion_proveedor: "Devolución a proveedor",
   devolucion_cliente: "Devolución de cliente",
+  separada: "Separada",
+  vuelve_a_venta: "Vuelve a la venta",
+};
+
+/** Prendas falladas: por qué se separa una prenda de la venta. */
+export const HOLD_REASONS = ["falla", "otro"] as const;
+export type HoldReason = (typeof HOLD_REASONS)[number];
+
+export const HOLD_REASON_LABEL: Record<HoldReason, string> = {
+  falla: "Falla",
+  otro: "Otro motivo",
 };
 
 export const formatUnits = (n: number) => `${n} ${Math.abs(n) === 1 ? "unidad" : "unidades"}`;

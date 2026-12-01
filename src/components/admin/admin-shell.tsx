@@ -18,6 +18,7 @@ import {
   LogOut,
   Menu,
   Newspaper,
+  PackageX,
   ReceiptText,
   ScanBarcode,
   Shirt,
@@ -68,6 +69,7 @@ const NAV_GROUPS: { title?: string; items: NavItem[] }[] = [
     items: [
       { href: "/admin/stock", label: "Stock por talla", icon: Boxes },
       { href: "/admin/movimientos", label: "Ingresos y traslados", icon: ArrowLeftRight },
+      { href: "/admin/fallas", label: "Prendas falladas", icon: PackageX, access: "staff" },
       { href: "/admin/etiquetas", label: "Etiquetas", icon: Barcode },
       { href: "/admin/almacenes", label: "Almacenes", icon: Warehouse },
     ],
