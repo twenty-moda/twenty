@@ -140,7 +140,9 @@ export function SiteFooter({ categories, showPromos, settings, year }: SiteFoote
       </div>
 
       {/* Crédito de quien hizo la web. Sin noreferrer: así la visita llega a la analítica de Mathyu's Solutions como
-          referida desde la tienda. `.footer-credit` (globals.css) deja libre abajo el alto del botón de WhatsApp. */}
+          referida desde la tienda. `.footer-credit` (globals.css) deja libre abajo el alto del botón de WhatsApp.
+          Debajo, las APIs de Mathyu's Solutions que usa la tienda (server/services/mathyu-api.ts y sunat.ts): envíos
+          por Shalom y Olva y boletas y facturas por SUNAT. */}
       <div className="footer-credit border-t border-line px-4 pt-6 text-center">
         <a
           href="https://mathyusolutions.com/es/"
@@ -156,6 +158,20 @@ export function SiteFooter({ categories, showPromos, settings, year }: SiteFoote
             </svg>
           </span>
         </a>
+        <p className="mx-auto mt-3 max-w-md text-[11px] leading-relaxed text-subtle">
+          Envíos con la{" "}
+          <a href="https://shalom.mathyusolutions.com/" target="_blank" rel="noopener" className="underline-offset-2 hover:text-white hover:underline">
+            API de Shalom
+          </a>{" "}
+          y la{" "}
+          <a href="https://olva.mathyusolutions.com/" target="_blank" rel="noopener" className="underline-offset-2 hover:text-white hover:underline">
+            API de Olva
+          </a>
+          {" · "}comprobantes con la{" "}
+          <a href="https://sunat.mathyusolutions.com/" target="_blank" rel="noopener" className="underline-offset-2 hover:text-white hover:underline">
+            API de SUNAT
+          </a>
+        </p>
       </div>
     </footer>
   );
