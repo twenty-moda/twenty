@@ -218,7 +218,7 @@ async function OrderView({ params, searchParams }: Pick<PageProps<"/pedido/[id]"
 
       {courier && order.trackingNumber && order.trackingCode ? (
         <Suspense fallback={<div className="mt-4 h-40 animate-pulse rounded-2xl bg-raised" aria-busy="true" />}>
-          <GuideTracking courier={courier} number={order.trackingNumber} code={order.trackingCode} />
+          <GuideTracking courier={courier} number={order.trackingNumber} code={order.trackingCode} pickupKey={order.pickupKey} />
         </Suspense>
       ) : null}
 
@@ -324,6 +324,6 @@ function SoldOutNote({ units, quantity }: { units: number | undefined; quantity:
 }
 
 /** Estado de la guía de Shalom u Olva (aparte: si la API tarda, el resto del pedido ya se ve). */
-async function GuideTracking({ courier, number, code }: { courier: Courier; number: string; code: string }) {
-  return <CourierTrackingCard courier={courier} guide={{ number, code }} tracking={await getCourierTracking(courier, number, code)} className="mt-4" />;
+async function GuideTracking({ courier, number, code, pickupKey }: { courier: Courier; number: string; code: string; pickupKey: string | null }) {
+  return <CourierTrackingCard courier={courier} guide={{ number, code }} pickupKey={pickupKey} tracking={await getCourierTracking(courier, number, code)} className="mt-4" />;
 }

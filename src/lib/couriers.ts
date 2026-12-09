@@ -67,6 +67,9 @@ export const GUIDE_FIELDS: Record<Courier, { number: string; numberHint: string;
   olva: { number: "N° de tracking", numberHint: "el de la guía", code: "Año de emisión", codeHint: "Año", codeMaxLength: 4 },
 };
 
+/** Cómo se llama la clave con la que el cliente recoge el paquete en la agencia. */
+export const PICKUP_KEY_LABEL: Record<Courier, string> = { shalom: "Clave para recoger", olva: "PIN para recoger" };
+
 /** El código como se lee: el año de emisión de Olva va completo ("26" → "2026"). */
 export const guideCodeText = (courier: Courier, code: string) => (courier === "olva" && /^\d{2}$/.test(code) ? `20${code}` : code);
 

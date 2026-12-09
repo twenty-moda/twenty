@@ -559,7 +559,8 @@ export async function getOrderCourier(db: Db, orderId: string): Promise<Courier 
 
 /**
  * Guía del courier para el seguimiento (Shalom: N° de orden y código; Olva: N° de tracking y año). `null` la borra.
- * Devuelve la que tenía antes (para dejar de vigilarla si cambió).
+ * Devuelve la que tenía antes (para dejar de vigilarla si cambió). Si cambia el número, la clave para recoger de la
+ * guía anterior se borra (era de esa guía).
  */
 export async function setOrderTracking(db: Db, orderId: string, tracking: CourierGuide | null): Promise<CourierGuide | null> {
   const [previous] = await db
@@ -567,9 +568,11 @@ export async function setOrderTracking(db: Db, orderId: string, tracking: Courie
     .from(orders)
     .where(eq(orders.id, orderId))
     .limit(1);
+  // Sin guía antes (Olva la da recién al recibir el paquete) la clave de la guía creada sigue valiendo.
+  const changed = Boolean(previous?.number) && previous.number !== tracking?.number;
   await db
     .update(orders)
-    .set({ trackingNumber: tracking?.number ?? null, trackingCode: tracking?.code ?? null, updatedAt: new Date() })
+    .set({ trackingNumber: tracking?.number ?? null, trackingCode: tracking?.code ?? null, ...(changed ? { pickupKey: null } : {}), updatedAt: new Date() })
     .where(eq(orders.id, orderId));
   return previous?.number ? { number: previous.number, code: previous.code ?? "" } : null;
 }

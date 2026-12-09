@@ -246,6 +246,13 @@
       "when": 1796150318292,
       "tag": "0034_stock-holds",
       "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796845987653,
+      "tag": "0035_courier-shipments",
+      "breakpoints": true
     }
   ]
 }

@@ -1048,6 +1048,11 @@ export const orders = pgTable(
     /** Guía del courier para el seguimiento (Shalom: número de orden de 8 dígitos y código de 4; Olva: N° de tracking y año de emisión con 2 dígitos). */
     trackingNumber: text(),
     trackingCode: text(),
+    /**
+     * Clave para recoger el envío en la agencia (Shalom: la clave de 4 dígitos; Olva: el PIN de recojo). Sale de la
+     * guía creada desde el panel (`courier_shipments`) y va al cliente con la guía; se borra si la guía cambia.
+     */
+    pickupKey: text(),
 
     paymentMethod: paymentMethod().notNull(),
     subtotalCents: integer().notNull(),
@@ -1077,6 +1082,55 @@ export const orders = pgTable(
     index("orders_created_idx").on(t.createdAt),
     index("orders_coupon_idx").on(t.couponId),
   ],
+);
+
+/**
+ * Guía creada desde el panel en Shalom Pro u Olva (por la API de Mathyu's Solutions). `creando` se guarda antes de
+ * llamar a la API: así dos clics no crean dos guías. Si la API no contesta no se sabe si el courier la registró
+ * (`sin_respuesta`): el equipo lo revisa y la descarta para volver a intentar (`descartada`).
+ */
+export const courierShipmentStatus = pgEnum("courier_shipment_status", ["creando", "creada", "sin_respuesta", "descartada"]);
+
+export type CourierShipmentDetails = {
+  /** Agencia o sede desde donde se despacha y agencia de destino, como se mandaron. */
+  origin?: string;
+  destination?: string;
+  /** Tamaño o peso y medidas, para mostrar. */
+  package?: string;
+};
+
+export const courierShipments = pgTable(
+  "courier_shipments",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    orderId: uuid()
+      .notNull()
+      .references(() => orders.id, { onDelete: "cascade" }),
+    courier: text().$type<Courier>().notNull(),
+    status: courierShipmentStatus().notNull().default("creando"),
+    /** Id en el courier: Shalom `ose_id` (rótulo y ticket); Olva `cartId` (rótulo). */
+    externalId: text(),
+    /** Guía para el seguimiento: Shalom N° de orden y código; Olva N° de tracking y año (2 dígitos). */
+    guideNumber: text(),
+    guideCode: text(),
+    /** Olva: N° de registro (pedido de preventa). */
+    registrationNumber: text(),
+    /** Clave para recoger (Shalom) o PIN de la tienda (Olva). */
+    pickupKey: text(),
+    /** Flete que calculó el courier. */
+    priceCents: integer(),
+    /** Quién paga el flete: el cliente al recoger o TWENTY (al dejarlo en Shalom; en Olva, con PagoEfectivo). */
+    payer: text().$type<"cliente" | "twenty">().notNull(),
+    /** Olva con PagoEfectivo: el código CIP y el enlace para pagarlo. */
+    paymentCode: text(),
+    paymentUrl: text(),
+    details: jsonb().$type<CourierShipmentDetails>().notNull().default({}),
+    /** Por qué quedó `sin_respuesta`. */
+    error: text(),
+    createdBy: uuid().references(() => users.id, { onDelete: "set null" }),
+    ...timestamps,
+  },
+  (t) => [uniqueIndex("courier_shipments_order_active_uq").on(t.orderId).where(sql`${t.status} <> 'descartada'`)],
 );
 
 /**

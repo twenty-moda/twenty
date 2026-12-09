@@ -3,7 +3,7 @@
  * equipo (pedido nuevo, anulado o rechazado, devolución). Solo arma el contenido; quién recibe qué lo decide
  * order-notifications.ts.
  */
-import { GUIDE_FIELDS, guideCodeText, orderCourier } from "@/lib/couriers";
+import { GUIDE_FIELDS, guideCodeText, orderCourier, PICKUP_KEY_LABEL } from "@/lib/couriers";
 import { whatsappUrl } from "@/lib/links";
 import { formatPrice } from "@/lib/money";
 import { DOCUMENT_LABEL, formatOrderNumber, ORDER_PROGRESS, PAYMENT_METHOD_LABEL, progressIndex, WALLET_PROOF_WINDOW_HOURS, type OrderStatus } from "@/lib/order-status";
@@ -127,9 +127,17 @@ function trackingBox(order: OrderDetail): EmailBlock[] {
           rows: [
             [fields.number, order.trackingNumber],
             [fields.code, guideCodeText(courier, order.trackingCode)],
+            ...(order.pickupKey ? [[PICKUP_KEY_LABEL[courier], order.pickupKey] as [string, string]] : []),
           ],
         },
-        { type: "text", text: "Mira en qué va tu envío en la página de tu pedido.", small: true, muted: true },
+        {
+          type: "text",
+          text: order.pickupKey
+            ? `Para recoger lleva tu documento y ${courier === "olva" ? "el PIN" : "la clave"}. Mira en qué va tu envío en la página de tu pedido.`
+            : "Mira en qué va tu envío en la página de tu pedido.",
+          small: true,
+          muted: true,
+        },
       ],
     },
   ];

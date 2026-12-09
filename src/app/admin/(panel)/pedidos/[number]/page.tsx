@@ -18,7 +18,7 @@ import { getDb } from "@/server/db/client";
 import { emailConfigured } from "@/server/services/email";
 import { orderReceiptType } from "@/lib/order-receipts";
 import { getOrderReceipt, getReceiptOnDelivery, type OrderReceipt } from "@/server/services/order-receipts";
-import { getOrderByNumber } from "@/server/services/orders";
+import { getOrderByNumber, type OrderDetail } from "@/server/services/orders";
 import { listPaymentProofs } from "@/server/services/payment-proofs";
 import { listOrderPayments } from "@/server/services/payments";
 import { getRefundOptions } from "@/server/services/refunds";
@@ -26,6 +26,9 @@ import { requireOrders } from "../../../_lib/auth";
 import { PendingRefundActions, RefundLauncher } from "./refund-panel";
 import { OrderReceiptPanel } from "./order-receipt";
 import { InternalNoteForm, StatusChanger, TrackingForm } from "./status-changer";
+import { CourierShipmentPanel, type ShipmentDefaults, type ShipmentView } from "./courier-shipment";
+import { courierMobile, splitFullName, suggestedDeclaredSoles, suggestedShalomPackage, suggestedWeightKg, SHIPMENT_ORDER_STATUSES } from "@/lib/courier-shipments";
+import { getCourierShipment, getCourierShippingSettings, type CourierShipment, type CourierShippingSettings } from "@/server/services/courier-shipments";
 
 /** Las prendas del comprobante no viajan al navegador (el panel solo muestra el estado y los enlaces). */
 const withoutItems = ({ items: _items, ...receipt }: OrderReceipt) => receipt;
@@ -37,6 +40,8 @@ export async function generateMetadata({ params }: PageProps<"/admin/pedidos/[nu
 
 // El admin se arma en el servidor en cada visita (lee la sesión): no se exige navegación instantánea.
 export const instant = false;
+// Crear la guía en Shalom u Olva (acción de esta página) puede tardar hasta casi dos minutos.
+export const maxDuration = 120;
 
 export default async function AdminOrderPage({ params }: PageProps<"/admin/pedidos/[number]">) {
   // Venta virtual también atiende pedidos; devolver dinero y ver el historial del cliente son del admin.
@@ -47,11 +52,13 @@ export default async function AdminOrderPage({ params }: PageProps<"/admin/pedid
   const db = getDb();
   const order = await getOrderByNumber(db, n);
   if (!order) notFound();
-  const [paymentRows, proofs, receipt, receiptOnDelivery] = await Promise.all([
+  const [paymentRows, proofs, receipt, receiptOnDelivery, shipment, shippingSetup] = await Promise.all([
     listOrderPayments(db, order.id),
     listPaymentProofs(db, order.id),
     getOrderReceipt(db, order.id),
     getReceiptOnDelivery(db),
+    getCourierShipment(db, order.id),
+    getCourierShippingSettings(db),
   ]);
   const refundOptions = await getRefundOptions(db, order, paymentRows, Boolean(process.env.CULQI_SECRET_KEY));
   // Prendas devueltas por agotadas (también las de devoluciones sin confirmar).
@@ -65,6 +72,7 @@ export default async function AdminOrderPage({ params }: PageProps<"/admin/pedid
   const DeliveryIcon = order.shippingKind === "lima_delivery" ? Truck : order.shippingKind === "agency" ? Package : Store;
   const courier = orderCourier(order);
   const tracking = order.trackingNumber && order.trackingCode ? { number: order.trackingNumber, code: order.trackingCode } : null;
+  const shipmentPanel = courier ? shipmentPanelProps(order, courier, shipment, shippingSetup, soldOut) : null;
 
   return (
     <AdminPage
@@ -375,6 +383,11 @@ export default async function AdminOrderPage({ params }: PageProps<"/admin/pedid
                   ) : null}
                 </>
               ) : null}
+              {courier && shipmentPanel ? (
+                <div className="mt-4 border-t border-line pt-4">
+                  <CourierShipmentPanel orderId={order.id} orderNumber={order.number} courier={courier} {...shipmentPanel} />
+                </div>
+              ) : null}
               {courier ? (
                 <div className="mt-4 border-t border-line pt-4">
                   <TrackingForm orderId={order.id} courier={courier} tracking={tracking} />
@@ -447,4 +460,66 @@ function ItemPhoto({ image }: { image: string | null }) {
 
 async function AdminCourierTracking({ courier, number, code }: { courier: Courier; number: string; code: string }) {
   return <CourierTrackingCard courier={courier} guide={{ number, code }} tracking={await getCourierTracking(courier, number, code)} />;
+}
+
+const RECIPIENT_DOCUMENT = { dni: "dni", ce: "ce", ruc: "ruc", pasaporte: "passport" } as const;
+
+/** Guía creada (o pendiente) y lo que propone el formulario para crearla, con los datos del pedido. */
+function shipmentPanelProps(
+  order: OrderDetail,
+  courier: Courier,
+  shipment: CourierShipment | null,
+  setup: CourierShippingSettings,
+  soldOut: Map<string, number>,
+): { shipment: ShipmentView | null; canCreate: boolean; missingSetup: string | null; defaults: ShipmentDefaults } {
+  const api = Boolean(process.env.MATHYU_API_URL && (courier === "shalom" ? process.env.MATHYU_SHALOM_API_KEY : process.env.MATHYU_OLVA_API_KEY));
+  const units = order.items.reduce((sum, i) => sum + i.quantity - Math.min(i.quantity, soldOut.get(i.id) ?? 0), 0);
+  const name = splitFullName(order.customerName);
+  return {
+    shipment:
+      shipment && shipment.status !== "descartada"
+        ? {
+            id: shipment.id,
+            status: shipment.status,
+            courier: shipment.courier,
+            guideNumber: shipment.guideNumber,
+            guideCode: shipment.guideCode,
+            registrationNumber: shipment.registrationNumber,
+            pickupKey: shipment.pickupKey,
+            priceCents: shipment.priceCents,
+            payer: shipment.payer,
+            paymentCode: shipment.paymentCode,
+            paymentUrl: shipment.paymentUrl,
+            details: shipment.details,
+            error: shipment.error,
+          }
+        : null,
+    canCreate: api && (SHIPMENT_ORDER_STATUSES as readonly string[]).includes(order.status) && !order.trackingNumber,
+    missingSetup:
+      courier === "shalom"
+        ? setup.shalomOrigin
+          ? null
+          : "elegir la agencia de Shalom donde dejas los paquetes"
+        : setup.olvaOrigin && setup.olvaSender
+          ? null
+          : "elegir la sede de Olva y poner los datos del remitente",
+    defaults: {
+      destination: order.agencyId ? { code: order.agencyId, name: order.agencyName ?? "" } : null,
+      recipient: {
+        documentType: RECIPIENT_DOCUMENT[order.documentType],
+        document: order.documentNumber,
+        names: name.names,
+        paternal: name.paternal,
+        maternal: name.maternal,
+        phone: courierMobile(order.phone) ?? order.phone,
+        email: order.email,
+      },
+      // El checkout dice que el envío por agencia se paga al recoger; si el cliente ya lo pagó, lo paga TWENTY.
+      payer: order.paymentOnDelivery ? "cliente" : "twenty",
+      shalomPackage: suggestedShalomPackage(units),
+      weightKg: suggestedWeightKg(units),
+      declaredValue: suggestedDeclaredSoles(order.subtotalCents - order.discountCents - order.couponDiscountCents),
+      units,
+    },
+  };
 }

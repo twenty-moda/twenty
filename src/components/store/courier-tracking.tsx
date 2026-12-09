@@ -1,6 +1,6 @@
 import { Check, Package } from "lucide-react";
 import { cn } from "@/lib/cn";
-import { COURIER_NAME, GUIDE_FIELDS, guideCodeText, type Courier, type CourierGuide, type CourierTracking } from "@/lib/couriers";
+import { COURIER_NAME, GUIDE_FIELDS, guideCodeText, PICKUP_KEY_LABEL, type Courier, type CourierGuide, type CourierTracking } from "@/lib/couriers";
 
 /** "2025-12-23 19:40:00" (hora de Lima, como la dan Shalom y Olva) → "23 dic., 7:40 p. m."; "2025-12-23" → "23 dic.". */
 const withTime = new Intl.DateTimeFormat("es-PE", { timeZone: "UTC", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
@@ -13,16 +13,19 @@ function stepDate(value: string) {
 
 /**
  * Seguimiento de la guía de Shalom u Olva (página del pedido, panel y /tracking). Sin datos personales: solo los
- * pasos del envío. En /tracking va sin `guide` (con la de Shalom se retira el paquete) ni lugares.
+ * pasos del envío. En /tracking va sin `guide` (con la de Shalom se retira el paquete) ni lugares. `pickupKey` (la
+ * clave para recoger de la guía creada desde el panel) solo va en la página del pedido.
  */
 export function CourierTrackingCard({
   courier,
   guide,
   tracking,
+  pickupKey,
   className,
 }: {
   courier: Courier;
   guide?: CourierGuide;
+  pickupKey?: string | null;
   tracking: CourierTracking | null;
   className?: string;
 }) {
@@ -39,6 +42,12 @@ export function CourierTrackingCard({
         <p className="mt-1 text-sm text-muted">
           {fields.number} <strong className="text-white tabular-nums">{guide.number}</strong> · {fields.code}{" "}
           <strong className="text-white">{guideCodeText(courier, guide.code)}</strong>
+          {pickupKey ? (
+            <>
+              {" "}
+              · {PICKUP_KEY_LABEL[courier]} <strong className="text-white tabular-nums">{pickupKey}</strong>
+            </>
+          ) : null}
         </p>
       ) : null}
       {steps.length ? (

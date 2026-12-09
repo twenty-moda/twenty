@@ -20,8 +20,9 @@ import { getReceiptOnDelivery, issueOrderReceipt, sendOrderReceiptToSunat, setOr
 import { emailOrderReceipt, type ReceiptEmailResult } from "@/server/services/receipt-emails";
 import { refundOrder, resolvePendingRefund, type RefundResult } from "@/server/services/refunds";
 import { sunatFromEnv } from "@/server/services/sunat";
+import { createCourierShipment, discardCourierShipment, shipmentInputSchema, shipmentsApiFromEnv } from "@/server/services/courier-shipments";
 import { requireAdmin, requireOrders } from "../../_lib/auth";
-import { failure, success, type ActionState } from "../../_lib/action-state";
+import { failure, success, zodFailure, type ActionState } from "../../_lib/action-state";
 
 const statusSchema = z.enum(ORDER_STATUSES);
 const refundReasonSchema = z.enum(REFUND_REASONS);
@@ -55,7 +56,8 @@ export async function changeStatusAction(orderId: string, _: ActionState, formDa
     if (!tracking.ok) return failure(tracking.message);
     if (tracking.tracking) {
       const previous = await setOrderTracking(getDb(), orderId, tracking.tracking);
-      watchGuideAfterResponse(courier, previous, tracking.tracking);
+      // Olva muestra la guía recién al recibir el paquete: al marcarlo como enviado se vuelve a vigilar.
+      watchGuideAfterResponse(courier, previous, tracking.tracking, { again: courier === "olva" && to.data === "enviado" });
     }
   }
 
@@ -163,6 +165,37 @@ export async function saveTrackingAction(orderId: string, _: ActionState, formDa
   watchGuideAfterResponse(courier, previous, tracking.tracking);
   refresh();
   return success(tracking.tracking ? "Guía guardada. El cliente ve el seguimiento en la página de su pedido." : "Guía borrada.");
+}
+
+// ─── Guía en Shalom u Olva ───────────────────────────────────────────────────
+
+/** Crea la guía en el courier con lo que el equipo revisó en el formulario (el origen y el remitente salen de Envíos). */
+export async function createCourierShipmentAction(orderId: string, input: unknown): Promise<ActionState> {
+  const user = await requireOrders();
+  const api = shipmentsApiFromEnv();
+  if (!api) return failure("La API de couriers no está configurada.");
+  const parsed = shipmentInputSchema.safeParse(input);
+  if (!parsed.success) return { ...zodFailure(parsed.error), message: parsed.error.issues[0]?.message ?? "Revisa los campos marcados." };
+  const result = await createCourierShipment(getDb(), api, { orderId, input: parsed.data, userId: user.id });
+  if (!result.ok) {
+    if (result.uncertain) refresh();
+    return failure(result.message);
+  }
+  if (result.guide) watchGuideAfterResponse(result.courier, result.previous, result.guide);
+  refresh();
+  const { shipment } = result;
+  const number = shipment.guideNumber ?? shipment.registrationNumber;
+  return success(
+    `Guía creada${number ? `: ${number}` : ""}.${shipment.pickupKey ? ` Clave para recoger: ${shipment.pickupKey}.` : ""} Imprime el rótulo y pégalo en el paquete.`,
+  );
+}
+
+/** La API no contestó y en el courier no está la guía (o ya se anotó a mano): se puede volver a intentar. */
+export async function discardCourierShipmentAction(orderId: string, shipmentId: string): Promise<ActionState> {
+  await requireOrders();
+  const ok = await discardCourierShipment(getDb(), orderId, shipmentId);
+  refresh();
+  return ok ? success("Listo: ya puedes volver a crear la guía.") : failure("Esa guía ya no está pendiente.");
 }
 
 export async function saveInternalNoteAction(orderId: string, _: ActionState, formData: FormData): Promise<ActionState> {
