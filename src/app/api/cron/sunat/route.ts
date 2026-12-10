@@ -8,7 +8,8 @@ import { emailPendingOrderReceipts, emailPendingSaleReceipts } from "@/server/se
 import { sunatFromEnv } from "@/server/services/sunat";
 
 /**
- * Vercel Cron (vercel.json, una vez al día por el plan Hobby) con `Authorization: Bearer <CRON_SECRET>`: reenvía las
+ * Vercel Cron (vercel.json, cada hora en el minuto 7, junto con el de pedidos vencidos: así despiertan la BD una sola
+ * vez) con `Authorization: Bearer <CRON_SECRET>`: reenvía las
  * boletas, facturas y notas de crédito del punto de venta que quedaron pendientes, y manda por correo los comprobantes
  * que ya se pueden mandar. El POS también lo hace después de cada venta.
  */
