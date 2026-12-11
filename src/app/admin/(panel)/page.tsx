@@ -1,13 +1,16 @@
 import { AlertTriangle, ArrowRight, BookOpenText, Inbox } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 import { AdminPage, Card, EmptyState, formatDateTime, RefundBadge, StatusBadge } from "@/components/admin/ui";
 import { cn } from "@/lib/cn";
 import { formatPrice } from "@/lib/money";
 import { formatOrderNumber, STATUS_INFO, type OrderStatus } from "@/lib/order-status";
+import { reportRange, todayInLima } from "@/lib/reports";
 import { getDb } from "@/server/db/client";
 import { listComplaints } from "@/server/services/complaints";
 import { countNewMessages } from "@/server/services/messages";
 import { getDashboard } from "@/server/services/orders";
+import { getSalesTotals, type SalesTotals } from "@/server/services/reports";
 import { requireAdmin } from "../_lib/auth";
 
 // El admin se arma en el servidor en cada visita (lee la sesión): no se exige navegación instantánea.
@@ -16,7 +19,17 @@ export const instant = false;
 export default async function AdminDashboardPage() {
   const admin = await requireAdmin();
   const db = getDb();
-  const [data, complaints, newMessages] = await Promise.all([getDashboard(db), listComplaints(db, { filter: "pendientes", pageSize: 50 }), countNewMessages(db)]);
+  // Las ventas son las de Reportes (tienda + web), con sus mismos rangos: hoy y este mes (el que abre Reportes).
+  const today = todayInLima();
+  const day = reportRange(today, today);
+  const month = reportRange(undefined, undefined);
+  const [data, salesToday, salesMonth, complaints, newMessages] = await Promise.all([
+    getDashboard(db),
+    getSalesTotals(db, day),
+    getSalesTotals(db, month),
+    listComplaints(db, { filter: "pendientes", pageSize: 50 }),
+    countNewMessages(db),
+  ]);
   // El reclamo que vence primero (la lista viene del más nuevo al más antiguo).
   const nextDeadline = complaints.rows.reduce<number | null>((min, c) => (c.daysLeft !== null && (min === null || c.daysLeft < min) ? c.daysLeft : min), null);
   const attention: OrderStatus[] = ["pendiente", "por_verificar", "pagado", "en_preparacion"];
@@ -61,13 +74,9 @@ export default async function AdminDashboardPage() {
       ) : null}
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label="Pedidos hoy" value={String(data.ordersToday)} />
-        <Stat label="Ventas hoy" value={formatPrice(data.salesTodayCents)} hint={withRefunds("Pedidos pagados", data.refundedTodayCents)} />
-        <Stat
-          label="Ventas 30 días"
-          value={formatPrice(data.sales30Cents)}
-          hint={withRefunds(`${data.orders30} ${data.orders30 === 1 ? "pedido pagado" : "pedidos pagados"}`, data.refunded30Cents)}
-        />
+        <Stat label="Pedidos web hoy" value={String(data.ordersToday)} href="/admin/pedidos" />
+        <SalesStat label="Ventas hoy" totals={salesToday} href={`/admin/reportes?desde=${day.desde}&hasta=${day.hasta}`} />
+        <SalesStat label="Ventas del mes" totals={salesMonth} href="/admin/reportes" />
         <Stat label="Por atender" value={String(data.open)} href="/admin/pedidos?estado=abiertos" highlight={data.open > 0} />
       </div>
 
@@ -153,12 +162,28 @@ export default async function AdminDashboardPage() {
   );
 }
 
-/** Las ventas ya vienen sin lo devuelto: se dice cuánto fue, para que el número cuadre con los pedidos. */
-function withRefunds(hint: string, refundedCents: number) {
-  return refundedCents > 0 ? `${hint} · menos ${formatPrice(refundedCents)} devueltos` : hint;
+/** Ventas netas de la tienda y la web, igual que la tarjeta «Ventas netas» de Reportes (y lleva a ese reporte). */
+function SalesStat({ label, totals, href }: { label: string; totals: SalesTotals; href: string }) {
+  const { store, web } = totals;
+  const storeNet = store.cents - store.returnsCents;
+  const webNet = web.cents - web.refundsCents;
+  const returned = store.returnsCents + web.refundsCents;
+  return (
+    <Stat
+      label={label}
+      value={formatPrice(storeNet + webNet)}
+      href={href}
+      hint={
+        <>
+          Tienda {formatPrice(storeNet)} · Web {formatPrice(webNet)}
+          {returned ? <span className="block">Ya sin {formatPrice(returned)} devueltos</span> : null}
+        </>
+      }
+    />
+  );
 }
 
-function Stat({ label, value, hint, href, highlight }: { label: string; value: string; hint?: string; href?: string; highlight?: boolean }) {
+function Stat({ label, value, hint, href, highlight }: { label: string; value: string; hint?: ReactNode; href?: string; highlight?: boolean }) {
   const body = (
     <div className={`h-full rounded-2xl border p-4 ${highlight ? "border-warning/60 bg-warning/10" : "border-line bg-surface"}`}>
       <p className="text-xs text-muted">{label}</p>

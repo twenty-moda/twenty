@@ -607,26 +607,15 @@ export function startOfLimaDay(now: Date): Date {
   return new Date(Date.UTC(lima.getUTCFullYear(), lima.getUTCMonth(), lima.getUTCDate()) + 5 * 60 * 60 * 1000);
 }
 
+/**
+ * Pedidos de la web del Resumen. Las ventas (tienda y web) no salen de aquí sino de `getSalesTotals` de Reportes, para
+ * que el Resumen y el reporte den el mismo número.
+ */
 export async function getDashboard(db: Db, now = new Date()) {
   const today = startOfLimaDay(now);
-  const last30 = new Date(today.getTime() - 29 * 24 * 60 * 60 * 1000);
-  const paid = inArray(orders.status, PAID_STATUSES);
 
-  // Ventas netas: lo pagado menos lo devuelto de esos mismos pedidos (los anulados ya no suman).
-  const sales = (since: Date) =>
-    db
-      .select({
-        count: sql<number>`count(*)::int`,
-        total: sql<number>`coalesce(sum(${orders.totalCents}), 0)::int`,
-        refunded: sql<number>`coalesce(sum(${refundedCents()}), 0)::int`,
-      })
-      .from(orders)
-      .where(and(paid, gte(orders.createdAt, since)));
-
-  const [[todayAll], [todayPaid], [monthPaid], byStatus, recent, lowStock] = await Promise.all([
+  const [[todayAll], byStatus, recent, lowStock] = await Promise.all([
     db.select({ count: sql<number>`count(*)::int` }).from(orders).where(gte(orders.createdAt, today)),
-    sales(today),
-    sales(last30),
     countOrdersByStatus(db),
     listOrders(db, { page: 1 }),
     db
@@ -646,11 +635,6 @@ export async function getDashboard(db: Db, now = new Date()) {
 
   return {
     ordersToday: todayAll.count,
-    salesTodayCents: todayPaid.total - todayPaid.refunded,
-    refundedTodayCents: todayPaid.refunded,
-    sales30Cents: monthPaid.total - monthPaid.refunded,
-    refunded30Cents: monthPaid.refunded,
-    orders30: monthPaid.count,
     byStatus,
     open: OPEN_STATUSES.reduce((sum, s) => sum + (byStatus[s] ?? 0), 0),
     recent: recent.rows.slice(0, 8),

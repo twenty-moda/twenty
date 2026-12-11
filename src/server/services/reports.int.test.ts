@@ -10,7 +10,7 @@ const schema = await import("../db/schema");
 const { getOnlineWarehouseId, moveStock } = await import("./stock");
 const { getPosSale, openCashSession, registerSale, sendToSunat, voidSale } = await import("./pos");
 const { registerReturn, sendReturnToSunat } = await import("./pos-returns");
-const { getSalesLedger, getSalesReport, getStockValuation } = await import("./reports");
+const { getSalesLedger, getSalesReport, getSalesTotals, getStockValuation } = await import("./reports");
 const { reportRange, todayInLima } = await import("@/lib/reports");
 type SunatClient = import("./sunat").SunatClient;
 
@@ -128,6 +128,18 @@ describe("getSalesReport", () => {
     expect(r.creditNotes).toEqual({ count: 1, pending: 0 });
     expect(r.models).toEqual([{ key: ids.product, name: "Mom Jean", storeUnits: 3, webUnits: 1, cents: 19800 + 9900 + 15000 }]);
     expect(r.sizes).toEqual([{ label: "30", units: 4 }]);
+  });
+});
+
+describe("getSalesTotals", () => {
+  it("el Resumen da los mismos totales que el reporte (tienda y web, con lo devuelto)", async () => {
+    const r = await getSalesReport(db, today());
+    const t = await getSalesTotals(db, today());
+    expect(t).toEqual({
+      store: { count: r.store.count, cents: r.store.cents, returnsCents: r.store.returnsCents },
+      web: { count: r.web.count, cents: r.web.cents, refundsCents: r.web.refundsCents },
+    });
+    expect(t.store.cents - t.store.returnsCents + t.web.cents - t.web.refundsCents).toBe(28710 - 9405 + 15000 - 2000);
   });
 });
 

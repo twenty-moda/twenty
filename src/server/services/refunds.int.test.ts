@@ -268,6 +268,8 @@ describe("emails de la devolución", () => {
 describe("panel: ventas y listas sin lo devuelto", () => {
   it("resta lo devuelto de las ventas y del total del cliente, y lo muestra en cada pedido", async () => {
     const { getDashboard, listOrders, listCustomers, getCustomer } = await import("./orders");
+    const { getSalesTotals } = await import("./reports");
+    const { reportRange, todayInLima } = await import("@/lib/reports");
     const { client } = fakeCulqi();
     const partial = await paidOrder(client);
     const full = await paidOrder(client);
@@ -278,8 +280,10 @@ describe("panel: ventas y listas sin lo devuelto", () => {
     await refundOrder(db, client, { ...base, orderId: cancelled.orderId, amount: "all", reason: "cliente" });
     await changeOrderStatus(db, { orderId: cancelled.orderId, to: "anulado", userId: null });
 
+    // Las ventas del Resumen (las de Reportes): 2 pedidos de S/ 80 pagados, menos S/ 110 devueltos = S/ 50.
+    const { web } = await getSalesTotals(db, reportRange(todayInLima(), todayInLima()));
+    expect([web.count, web.cents - web.refundsCents, web.refundsCents]).toEqual([2, 5000, 11000]);
     const dashboard = await getDashboard(db);
-    expect(dashboard).toMatchObject({ salesTodayCents: 5000, refundedTodayCents: 11000, sales30Cents: 5000, refunded30Cents: 11000, orders30: 2 });
     const byNumber = Object.fromEntries(dashboard.recent.map((o) => [o.number, o.refundedCents]));
     expect(byNumber).toEqual({ [partial.number]: 3000, [full.number]: 8000, [cancelled.number]: 8000 });
 

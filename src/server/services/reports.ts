@@ -40,15 +40,45 @@ const bucketOf = (column: PgColumn, unit: "day" | "month") => sql<string>`to_cha
  */
 export type ReportScope = { kind: "todo" } | { kind: "web" } | { kind: "canal"; channel: "tienda" | "virtual" } | { kind: "vendedor"; sellerId: string };
 
-export async function getSalesReport(db: Db, range: ReportRange, scope: ReportScope = { kind: "todo" }) {
-  const unit = bucketUnit(range);
+/** Qué cuenta como venta en el rango: lo mismo para el reporte y para el Resumen, así los dos dan el mismo número. */
+function salesFilters(range: ReportRange, scope: ReportScope) {
   const none = sql`false`;
   // Las ventas de la tienda de ese vendedor (o ninguna si se mira solo la web), y la web solo sin vendedor elegido.
   const storeScope =
     scope.kind === "web" ? none : scope.kind === "vendedor" ? eq(posSales.sellerId, scope.sellerId) : scope.kind === "canal" ? eq(posSales.channel, scope.channel) : undefined;
   const webScope = scope.kind === "vendedor" || scope.kind === "canal" ? none : undefined;
-  const storePaid = and(eq(posSales.status, "pagada"), inRange(posSales.createdAt, range), storeScope);
-  const webPaid = and(inArray(orders.status, PAID_STATUSES), inRange(orders.createdAt, range), webScope);
+  return {
+    storeScope,
+    storePaid: and(eq(posSales.status, "pagada"), inRange(posSales.createdAt, range), storeScope),
+    webPaid: and(inArray(orders.status, PAID_STATUSES), inRange(orders.createdAt, range), webScope),
+    storeReturns: and(inRange(posReturns.createdAt, range), storeScope),
+    // Lo devuelto en la web en estas fechas, de pedidos que siguen contando como venta (un anulado ya no suma).
+    webRefunds: and(inArray(orders.status, PAID_STATUSES), inRange(refunds.createdAt, range), webScope),
+  };
+}
+
+/**
+ * Solo los totales del reporte (tienda y web, con lo devuelto aparte), sin el desglose: para el Resumen del panel.
+ * Ventas netas = `cents − returnsCents` en cada canal, como la tarjeta «Ventas netas» de Reportes.
+ */
+export async function getSalesTotals(db: Db, range: ReportRange) {
+  const f = salesFilters(range, { kind: "todo" });
+  const [[store], [storeReturns], [web], [webRefunds]] = await Promise.all([
+    db.select({ count: count(), cents: sumInt(posSales.totalCents) }).from(posSales).where(f.storePaid),
+    db.select({ cents: sumInt(posReturns.refundCents) }).from(posReturns).innerJoin(posSales, eq(posSales.id, posReturns.saleId)).where(f.storeReturns),
+    db.select({ count: count(), cents: sumInt(orders.totalCents) }).from(orders).where(f.webPaid),
+    db.select({ cents: sumInt(refunds.amountCents) }).from(refunds).innerJoin(orders, eq(orders.id, refunds.orderId)).where(f.webRefunds),
+  ]);
+  return {
+    store: { count: store.count, cents: store.cents, returnsCents: storeReturns.cents },
+    web: { count: web.count, cents: web.cents, refundsCents: webRefunds.cents },
+  };
+}
+export type SalesTotals = Awaited<ReturnType<typeof getSalesTotals>>;
+
+export async function getSalesReport(db: Db, range: ReportRange, scope: ReportScope = { kind: "todo" }) {
+  const unit = bucketUnit(range);
+  const { storeScope, storePaid, webPaid, storeReturns, webRefunds: webRefundsWhere } = salesFilters(range, scope);
   const storeBucket = bucketOf(posSales.createdAt, unit);
   const webBucket = bucketOf(orders.createdAt, unit);
   const garment = { productId: sql<string | null>`${posSaleItems.productId}::text`, productName: posSaleItems.productName, colorName: posSaleItems.colorName, sizeLabel: posSaleItems.sizeLabel };
@@ -98,14 +128,9 @@ export async function getSalesReport(db: Db, range: ReportRange, scope: ReportSc
       })
       .from(posReturns)
       .innerJoin(posSales, eq(posSales.id, posReturns.saleId))
-      .where(and(inRange(posReturns.createdAt, range), storeScope))
+      .where(storeReturns)
       .groupBy(posReturns.refundMethod),
-    // Lo devuelto en la web en estas fechas, de pedidos que siguen contando como venta (un anulado ya no suma).
-    db
-      .select({ count: count(), cents: sumInt(refunds.amountCents) })
-      .from(refunds)
-      .innerJoin(orders, eq(orders.id, refunds.orderId))
-      .where(and(inArray(orders.status, PAID_STATUSES), inRange(refunds.createdAt, range), webScope)),
+    db.select({ count: count(), cents: sumInt(refunds.amountCents) }).from(refunds).innerJoin(orders, eq(orders.id, refunds.orderId)).where(webRefundsWhere),
     db
       .select({ ...garment, units: sumInt(posSaleItems.quantity), cents: sumInt(posSaleItems.totalCents) })
       .from(posSaleItems)
