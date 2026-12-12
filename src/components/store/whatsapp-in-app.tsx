@@ -78,7 +78,9 @@ export function WhatsAppInApp() {
 
   return (
     <Sheet open={open} onClose={() => setOpen(false)} side="bottom" title="WhatsApp desde TikTok">
-      <div className="space-y-6 px-4 pt-4 pb-safe">
+      {/* El navegador de TikTok dibuja hasta el borde de abajo del iPhone pero da safe-area 0: con pb-safe el último
+          enlace quedaba sobre la barra de deslizar y el toque no entraba. Mínimo 2,5rem pase lo que pase. */}
+      <div className="space-y-6 px-4 pt-4 pb-[max(env(safe-area-inset-bottom),2.5rem)]">
         <p className="text-sm text-muted">TikTok no deja abrir WhatsApp desde su navegador. Tienes dos formas de escribirnos:</p>
 
         <section>
