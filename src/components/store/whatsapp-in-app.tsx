@@ -22,6 +22,7 @@ export function WhatsAppInApp() {
   const [open, setOpen] = useState(false);
   const [chat, setChat] = useState<Chat>({ phone: "", text: "", href: "" });
   const [copied, setCopied] = useState<"phone" | "text" | "failed" | null>(null);
+  const [blocked, setBlocked] = useState(false);
 
   useEffect(() => {
     if (!inTikTok) return;
@@ -29,7 +30,8 @@ export function WhatsAppInApp() {
     const onClick = (event: MouseEvent) => {
       if (event.defaultPrevented || event.button !== 0) return;
       const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
-      if (!(link instanceof HTMLAnchorElement)) return;
+      // El «Intentar abrir WhatsApp igual» del panel sí tiene que salir: si se atrapa, solo vuelve a abrir el panel.
+      if (!(link instanceof HTMLAnchorElement) || link.hasAttribute("data-whatsapp-direct")) return;
       let url: URL;
       try {
         url = new URL(link.href);
@@ -44,6 +46,7 @@ export function WhatsAppInApp() {
         href: link.href,
       });
       setCopied(null);
+      setBlocked(false);
       setOpen(true);
     };
     window.addEventListener("click", onClick);
@@ -55,6 +58,22 @@ export function WhatsAppInApp() {
   const copy = async (what: "phone" | "text", event: ReactMouseEvent<HTMLButtonElement>) => {
     const value = what === "phone" ? `+${chat.phone}` : chat.text;
     setCopied((await copyText(value, event.currentTarget)) ? what : "failed");
+  };
+
+  // Si WhatsApp se abre, la página pierde el foco o se oculta. Si a los 2 s sigue aquí, TikTok lo bloqueó: se dice.
+  const tryApp = () => {
+    setBlocked(false);
+    let left = false;
+    const leave = () => {
+      left = true;
+    };
+    window.addEventListener("blur", leave, { once: true });
+    document.addEventListener("visibilitychange", leave, { once: true });
+    window.setTimeout(() => {
+      window.removeEventListener("blur", leave);
+      document.removeEventListener("visibilitychange", leave);
+      if (!left && document.visibilityState === "visible") setBlocked(true);
+    }, 2000);
   };
 
   return (
@@ -103,12 +122,32 @@ export function WhatsAppInApp() {
         </section>
 
         {/* Por si alguna versión de TikTok sí lo deja pasar. Sin target: muchos navegadores de apps ignoran _blank. */}
-        <a href={chat.href} className="block pb-2 text-center text-sm text-subtle underline underline-offset-4">
-          Intentar abrir WhatsApp igual
-        </a>
+        <div className="pb-2 text-center">
+          <a href={appHref(chat)} data-whatsapp-direct onClick={tryApp} className="inline-flex min-h-11 items-center text-sm text-subtle underline underline-offset-4">
+            Intentar abrir WhatsApp igual
+          </a>
+          {blocked ? (
+            <p role="status" className="text-sm text-warning">
+              TikTok no dejó abrir WhatsApp. Usa una de las dos formas de arriba.
+            </p>
+          ) : null}
+        </div>
       </div>
     </Sheet>
   );
+}
+
+/**
+ * En iPhone, el esquema de la app (`whatsapp://`) va directo a WhatsApp si TikTok lo deja; si no, no pasa nada y la
+ * página sigue igual. `wa.me` solo cargaría la web de WhatsApp dentro de TikTok. En Android se deja `wa.me`: un
+ * esquema que el WebView no maneja deja una página de error en lugar de la prenda.
+ */
+function appHref(chat: Chat) {
+  if (!/iPhone|iPad|iPod/i.test(navigator.userAgent)) return chat.href;
+  const query = new URLSearchParams();
+  if (chat.phone) query.set("phone", chat.phone);
+  if (chat.text) query.set("text", chat.text);
+  return `whatsapp://send?${query.toString().replace(/\+/g, "%20")}`;
 }
 
 function buttonClass(primary: boolean) {
