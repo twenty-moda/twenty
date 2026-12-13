@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { AdminPage, Badge, buttonClass, Card } from "@/components/admin/ui";
 import { outfitPieceProblem, PRODUCT_STATUS_LABEL } from "@/lib/product-status";
 import { getDb } from "@/server/db/client";
-import { getAdminProduct, getCatalogOptions, listOutfitCandidates } from "@/server/services/admin-products";
+import { getAdminProduct, getCatalogOptions, getDeleteImpact, listOutfitCandidates, type DeleteImpact } from "@/server/services/admin-products";
 import { requireAdmin } from "../../../_lib/auth";
 import { DeleteProductButton } from "../delete-product-button";
 import { OutfitEditor } from "../outfit-editor";
@@ -23,7 +23,7 @@ export default async function EditProductPage({ params, searchParams }: PageProp
   const isNew = (await searchParams).nuevo === "1";
   if (!UUID.test(id)) notFound();
   const db = getDb();
-  const [data, options] = await Promise.all([getAdminProduct(db, id), getCatalogOptions(db)]);
+  const [data, options, impact] = await Promise.all([getAdminProduct(db, id), getCatalogOptions(db), getDeleteImpact(db, id)]);
   if (!data) notFound();
   const { product, variants, images, pieces } = data;
   const outfit = product.kind === "outfit";
@@ -156,10 +156,37 @@ export default async function EditProductPage({ params, searchParams }: PageProp
         </div>
 
         <Card title="Eliminar">
-          <p className="mb-3 text-sm text-muted">Si el producto ya tiene ventas, se archiva en lugar de borrarse (los pedidos lo necesitan).</p>
-          <DeleteProductButton productId={product.id} />
+          <DeleteImpactText impact={impact} archived={product.status === "archived"} />
+          <DeleteProductButton productId={product.id} disabled={impact.outfits.length > 0} />
         </Card>
       </div>
     </AdminPage>
+  );
+}
+
+const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** Qué se conserva y qué se pierde al eliminar: los pedidos guardan su copia de la prenda; el stock y el kardex se van. */
+function DeleteImpactText({ impact, archived }: { impact: DeleteImpact; archived: boolean }) {
+  if (impact.outfits.length) {
+    const names = impact.outfits.map((n) => `“${n}”`).join(", ");
+    return <p className="mb-3 text-sm text-warning">Es pieza de {impact.outfits.length === 1 ? "el conjunto" : "los conjuntos"} {names}: quítala del conjunto antes de eliminarla.</p>;
+  }
+  const sold = [impact.webOrders && count(impact.webOrders, "pedido de la web", "pedidos de la web"), impact.storeSales && count(impact.storeSales, "venta en tienda", "ventas en tienda")].filter(Boolean);
+  const lost = ["sus fotos", impact.stockUnits > 0 && `las ${count(impact.stockUnits, "unidad", "unidades")} en stock`, "sus movimientos del kardex"].filter(Boolean) as string[];
+  return (
+    <div className="mb-3 space-y-2 text-sm text-muted">
+      <p>
+        Se borra del panel, de la web y del punto de venta.
+        {archived ? null : " Si solo quieres que deje de venderse por ahora, cambia el estado a «Archivado»."}
+      </p>
+      {sold.length ? <p>Ya se vendió ({sold.join(" y ")}): esos pedidos y comprobantes no cambian, guardan el nombre, la talla, el color y el precio.</p> : null}
+      <p>Se pierden {lost.join(", ").replace(/, ([^,]*)$/, " y $1")}.</p>
+      {impact.openWebOrders ? (
+        <p className="text-warning">
+          {count(impact.openWebOrders, "pedido sin entregar la lleva", "pedidos sin entregar la llevan")}: se despachan igual, pero si se anulan la prenda no vuelve al stock.
+        </p>
+      ) : null}
+    </div>
   );
 }

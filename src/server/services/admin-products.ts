@@ -1,6 +1,7 @@
 /** Catálogo desde el admin: productos, variantes, fotos, inventario, categorías y fits. */
 import { and, asc, desc, eq, ilike, inArray, lte, ne, notInArray, or, sql } from "drizzle-orm";
 import { z } from "zod";
+import { OPEN_STATUSES } from "@/lib/order-status";
 import { MAX_OUTFIT_PIECES, MIN_OUTFIT_PIECES, pieceLabel } from "@/lib/outfits";
 import { OUTFIT_PIECE_STATUSES, outfitPieceProblem, PRODUCT_STATUSES, type ProductStatus } from "@/lib/product-status";
 import { compareSizes, sizeRank } from "@/lib/sizes";
@@ -10,8 +11,11 @@ import {
   categories,
   colors,
   fits,
+  inventoryLevels,
   orderItems,
+  orders,
   outfitPieces,
+  posSaleItems,
   productImages,
   productRedirects,
   products,
@@ -294,21 +298,54 @@ export async function getImageProduct(db: Db, imageId: string) {
   return row ?? null;
 }
 
+/** Lo que toca eliminar un producto para siempre: se muestra antes de confirmar. */
+export type DeleteImpact = {
+  /** Pedidos de la web que lo llevan (suelto o como conjunto). */
+  webOrders: number;
+  /** De esos, los que todavía no se entregan ni se anulan. */
+  openWebOrders: number;
+  storeSales: number;
+  /** Unidades en todos los almacenes. */
+  stockUnits: number;
+  /** Conjuntos que la llevan como pieza: con alguno no se puede eliminar. */
+  outfits: string[];
+};
+
+export async function getDeleteImpact(db: Db, id: string): Promise<DeleteImpact> {
+  const [[web], [store], [stock], outfits] = await Promise.all([
+    db
+      .select({
+        orders: sql<number>`count(distinct ${orderItems.orderId})::int`,
+        open: sql<number>`count(distinct ${orderItems.orderId}) filter (where ${inArray(orders.status, OPEN_STATUSES)})::int`,
+      })
+      .from(orderItems)
+      .innerJoin(orders, eq(orders.id, orderItems.orderId))
+      .where(or(eq(orderItems.productId, id), eq(orderItems.outfitId, id))),
+    db.select({ sales: sql<number>`count(distinct ${posSaleItems.saleId})::int` }).from(posSaleItems).where(eq(posSaleItems.productId, id)),
+    db
+      .select({ units: sql<number>`coalesce(sum(${inventoryLevels.quantity}), 0)::int` })
+      .from(inventoryLevels)
+      .innerJoin(productVariants, eq(productVariants.id, inventoryLevels.variantId))
+      .where(eq(productVariants.productId, id)),
+    outfitsUsing(db, id),
+  ]);
+  return { webOrders: web.orders, openWebOrders: web.open, storeSales: store.sales, stockUnits: stock.units, outfits: outfits.map((o) => o.name) };
+}
+
+/**
+ * Borra el producto para siempre, tenga o no ventas (pedido de TWENTY, 12/12/2026, para las prendas que no se van a
+ * reponer; antes, uno con pedidos de la web se archivaba). Los pedidos, ventas, comprobantes y cotizaciones no cambian:
+ * guardan su propia copia de la prenda (nombre, SKU, color, talla, precio, foto) y su variante queda en null, que todo
+ * lo demás ya contempla (anular o devolver no repone stock de una prenda que ya no existe). Con el producto se van sus
+ * variantes, fotos, redirecciones, stock en todos los almacenes, prendas separadas y su kardex. Las fotos siguen en el
+ * bucket porque los pedidos las muestran. Una prenda que es pieza de un conjunto no se borra.
+ */
 export async function deleteProduct(db: Db, id: string): Promise<ServiceResult<{ slug: string }>> {
   const [product] = await db.select({ slug: products.slug }).from(products).where(eq(products.id, id)).limit(1);
   if (!product) return { ok: false, message: "El producto no existe." };
   const outfits = await outfitsUsing(db, id);
   if (outfits.length) {
     return { ok: false, message: `Es parte de ${outfits.length === 1 ? "el conjunto" : "los conjuntos"} ${outfits.map((o) => `“${o.name}”`).join(", ")}: quítala del conjunto antes de eliminarla.` };
-  }
-  const [sold] = await db
-    .select({ n: sql<number>`count(*)::int` })
-    .from(orderItems)
-    .where(or(eq(orderItems.productId, id), eq(orderItems.outfitId, id)));
-  if (sold.n > 0) {
-    // Con ventas no se borra: se archiva para conservar la historia de los pedidos.
-    await db.update(products).set({ status: "archived" }).where(eq(products.id, id));
-    return { ok: true, slug: product.slug };
   }
   await db.delete(products).where(eq(products.id, id));
   return { ok: true, slug: product.slug };

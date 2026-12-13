@@ -11,7 +11,7 @@ const schema = await import("../db/schema");
 const { placeOrder, changeOrderStatus, getOrderByNumber } = await import("./orders");
 const { getProductDetail, listProductCards } = await import("./catalog");
 const { getOutfitSnapshots } = await import("./cart");
-const { deleteProduct, saveOutfit } = await import("./admin-products");
+const { deleteProduct, getDeleteImpact, saveOutfit } = await import("./admin-products");
 
 let db: Db;
 const ids = {
@@ -218,5 +218,32 @@ describe("admin", () => {
     const input = { name: "Conjunto Lino", slug: "conjunto-lino", categoryId: ids.outfits, status: "pos_only", isFeatured: false, kind: "outfit" } as const;
     expect(await saveProduct(db, ids.outfit, input)).toMatchObject({ ok: false });
     expect(await saveProduct(db, null, { ...input, name: "Otro conjunto", slug: "otro-conjunto" })).toMatchObject({ ok: false });
+  });
+});
+
+describe("eliminar para siempre", () => {
+  it("borra un producto con pedidos: el pedido conserva la prenda y se puede anular igual", async () => {
+    const polo = randomUUID();
+    const poloM = randomUUID();
+    await db.insert(schema.products).values({ id: polo, slug: "polo-final", name: "Polo Final", categoryId: ids.category, status: "active" });
+    await db.insert(schema.productVariants).values({ id: poloM, productId: polo, sku: "TMW-F-M", colorId: ids.color, sizeId: ids.m, priceCents: 4000, stock: 3 });
+    const placed = await placeOrder(db, checkout([{ variantId: poloM, quantity: 1 }], 99));
+    expect(placed).toMatchObject({ ok: true });
+    if (!placed.ok) return;
+
+    expect(await getDeleteImpact(db, polo)).toEqual({ webOrders: 1, openWebOrders: 1, storeSales: 0, stockUnits: 2, outfits: [] });
+    expect(await deleteProduct(db, polo)).toEqual({ ok: true, slug: "polo-final" });
+    expect(await db.select().from(schema.products).where(eq(schema.products.id, polo))).toEqual([]);
+    expect(await db.select().from(schema.inventoryLevels).where(eq(schema.inventoryLevels.variantId, poloM))).toEqual([]);
+
+    const order = await getOrderByNumber(db, placed.number);
+    expect(order?.items).toEqual([expect.objectContaining({ sku: "TMW-F-M", productName: "Polo Final", colorName: "Negro", sizeLabel: "M", totalCents: 4000, variantId: null })]);
+    // Anularlo no repone nada (la prenda ya no existe), pero el pedido se anula.
+    expect(await changeOrderStatus(db, { orderId: placed.orderId, to: "anulado", userId: null })).toMatchObject({ ok: true });
+  });
+
+  it("una prenda que es pieza de un conjunto no se elimina y el aviso lo dice", async () => {
+    expect((await getDeleteImpact(db, ids.shirt)).outfits).toEqual(["Conjunto Lino"]);
+    expect(await deleteProduct(db, ids.shirt)).toMatchObject({ ok: false });
   });
 });
