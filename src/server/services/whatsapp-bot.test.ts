@@ -139,9 +139,18 @@ describe("buscar_productos", () => {
       precio: "S/ 90",
       promocion: "2 x S/ 100 (2 X 100)",
       colores: ["Negro"],
-      tallas: ["30", "32"],
+      tallas_entre_todos_los_colores: ["30", "32"],
       url: "https://tienda.test/product/baggy-cruz",
     });
+  });
+
+  it("color y talla juntos: solo si esa combinación tiene stock, con las tallas de ese color", async () => {
+    // Azul viene en 30 pero agotada; Negro sí tiene 30.
+    expect((await run("buscar_productos", { texto: "cruz", color: "azul", talla: "30" })).total).toBe(0);
+    const negro = await run("buscar_productos", { texto: "cruz", color: "negro" });
+    expect(negro.productos[0].con_stock_para_lo_pedido).toEqual([{ color: "Negro", tallas: ["30", "32"] }]);
+    const talla = await run("buscar_productos", { texto: "cruz", talla: "32" });
+    expect(talla.productos[0].con_stock_para_lo_pedido).toEqual([{ color: "Negro", tallas: ["32"] }]);
   });
 
   it("filtra por categoría en plural, talla, precio y color (el enlace abre ese color)", async () => {

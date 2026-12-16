@@ -110,7 +110,7 @@ describe("bot de WhatsApp contra la base", () => {
     expect(other.enlace).toBeUndefined();
     expect(other.total).toBeUndefined();
 
-    expect((await run("estado_pedido", {})).pedidos).toEqual([expect.objectContaining({ numero, total: "S/ 82" })]);
+    expect((await run("estado_pedido", {})).pedidos).toEqual([expect.objectContaining({ numero, total: "S/ 82", enlace: expect.stringMatching(/\/pedido\/[0-9a-f-]{36}$/) })]);
     expect((await run("estado_pedido", {}, { waId: "51988777666", name: null })).pedidos).toEqual([]);
   });
 });

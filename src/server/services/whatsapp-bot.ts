@@ -61,7 +61,8 @@ export const BOT_TOOLS: ToolDefinition[] = [
   {
     name: "buscar_productos",
     description:
-      "Busca prendas con stock en el catálogo de la tienda. Devuelve nombre, precio, promoción, colores y tallas disponibles y el enlace. " +
+      "Busca prendas con stock en el catálogo de la tienda. Devuelve nombre, precio, promoción, colores con stock, tallas (de todos los colores juntos) y el enlace. " +
+      "Con color o talla, solo devuelve las prendas que tienen esa combinación con stock y en `con_stock_para_lo_pedido` qué tallas hay en cada color que coincide. " +
       "Úsala para cualquier pregunta de productos, precios o disponibilidad. Sin filtros devuelve los destacados.",
     input_schema: {
       type: "object",
@@ -297,7 +298,10 @@ export async function searchProducts(data: BotData, input: z.infer<typeof search
   if (noFilters) found = [...found].sort((a, b) => Number(b.isFeatured) - Number(a.isFeatured));
 
   const colorQuery = input.color ? norm(input.color) : null;
-  const productos = found.slice(0, MAX_RESULTS).map((card) => {
+  const sizeQuery = input.talla ? norm(input.talla) : null;
+  // La tarjeta junta las tallas de todos los colores: "negro en 30" se confirma con las variantes.
+  const picked = colorQuery || sizeQuery ? await withCombos(data, found, colorQuery, sizeQuery) : found.slice(0, MAX_RESULTS).map((card) => ({ card, combos: null }));
+  const productos = picked.map(({ card, combos }) => {
     const color = colorQuery ? card.colors.find((c) => c.inStock && norm(c.name).includes(colorQuery)) : undefined;
     return {
       producto: card.slug,
@@ -309,7 +313,8 @@ export async function searchProducts(data: BotData, input: z.infer<typeof search
       promocion: promoText(card.promotion),
       conjunto: card.outfit ? true : undefined,
       colores: card.colors.filter((c) => c.inStock).map((c) => c.name),
-      tallas: card.sizes,
+      tallas_entre_todos_los_colores: card.sizes,
+      con_stock_para_lo_pedido: combos ?? undefined,
       url: productUrl(data, card.slug, color?.slug),
     };
   });
@@ -317,7 +322,49 @@ export async function searchProducts(data: BotData, input: z.infer<typeof search
     const categories = [...new Set(cards.map((c) => c.category.name))];
     return { total: 0, productos: [], nota: "No hay prendas con stock que coincidan.", categorias_con_stock: categories };
   }
-  return { total: found.length, mostrando: productos.length, productos };
+  return {
+    total: colorQuery || sizeQuery ? picked.length : found.length,
+    mostrando: productos.length,
+    productos,
+    nota: colorQuery || sizeQuery ? undefined : "Las tallas son las de todos los colores juntos: para saber qué tallas hay en un color, busca con ese color o usa ver_producto.",
+  };
+}
+
+type Combo = { color: string; tallas: string[] };
+
+/**
+ * Las prendas que tienen stock en el color y la talla pedidos a la vez, con las tallas de cada color que coincide. Lee la
+ * ficha (en caché) de a pocas y para al juntar `MAX_RESULTS`. Los conjuntos y lo que no tiene ficha quedan como dice
+ * la tarjeta.
+ */
+async function withCombos(data: BotData, cards: ProductCard[], color: string | null, size: string | null) {
+  const out: { card: ProductCard; combos: Combo[] | null }[] = [];
+  for (let i = 0; i < cards.length && out.length < MAX_RESULTS; i += 5) {
+    const batch = await Promise.all(
+      cards.slice(i, i + 5).map(async (card) => {
+        if (card.outfit) return { card, combos: null };
+        const product = await data.product(card.slug);
+        if (!product || product.kind === "outfit") return { card, combos: null };
+        const combos = stockCombos(product, color, size);
+        return combos.length ? { card, combos } : null;
+      }),
+    );
+    for (const hit of batch) if (hit && out.length < MAX_RESULTS) out.push(hit);
+  }
+  return out;
+}
+
+function stockCombos(options: Options, color: string | null, size: string | null): Combo[] {
+  return options.colors
+    .filter((c) => !color || norm(c.name).includes(color))
+    .map((c) => ({
+      color: c.name,
+      tallas: options.sizes
+        .filter((s) => !size || norm(s.label) === size)
+        .filter((s) => options.variants.some((v) => v.colorId === c.id && v.sizeId === s.id && v.stock > 0))
+        .map((s) => s.label),
+    }))
+    .filter((c) => c.tallas.length);
 }
 
 function rankByWords(cards: ProductCard[], text: string): ProductCard[] {
@@ -508,13 +555,22 @@ export async function orderStatus(data: BotData, number: number | undefined, con
   const phone = chatPhone(context.waId);
   if (!number) {
     const rows = await data.db
-      .select({ number: orders.number, status: orders.status, createdAt: orders.createdAt, totalCents: orders.totalCents })
+      .select({ id: orders.id, number: orders.number, status: orders.status, createdAt: orders.createdAt, totalCents: orders.totalCents })
       .from(orders)
       .where(eq(orders.phone, phone))
       .orderBy(desc(orders.createdAt))
       .limit(5);
     if (!rows.length) return { pedidos: [], nota: "No hay pedidos hechos con este celular. Pide el número de pedido (está en el correo de confirmación)." };
-    return { pedidos: rows.map((r) => ({ numero: r.number, estado: STATUS_INFO[r.status].customerLabel, fecha: limaDate(r.createdAt), total: soles(r.totalCents) })) };
+    // Son del mismo celular que escribe: el enlace (para pagar o ver el detalle) es suyo.
+    return {
+      pedidos: rows.map((r) => ({
+        numero: r.number,
+        estado: STATUS_INFO[r.status].customerLabel,
+        fecha: limaDate(r.createdAt),
+        total: soles(r.totalCents),
+        enlace: `${data.baseUrl}/pedido/${r.id}`,
+      })),
+    };
   }
 
   const tracking = await getOrderTracking(data.db, number);
