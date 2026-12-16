@@ -35,9 +35,10 @@ class CouponRejectedError extends Error {}
  * stock se descuenta en la misma transacción con `stock = stock - n WHERE stock >= n`: si dos personas compran
  * la última unidad a la vez, solo una lo logra y la otra recibe "out_of_stock" sin que se venda de más.
  * Los conjuntos descuentan el stock de cada pieza (el mismo que su venta por separado). En los errores, `variantIds`
- * son las claves de las líneas del carrito (la variante, o la del conjunto).
+ * son las claves de las líneas del carrito (la variante, o la del conjunto). `source` va en el historial del pedido
+ * (de dónde salió: la web o el bot de WhatsApp).
  */
-export async function placeOrder(db: Db, input: CheckoutInput): Promise<PlaceOrderResult> {
+export async function placeOrder(db: Db, input: CheckoutInput, { source = "Pedido creado en la web" }: { source?: string } = {}): Promise<PlaceOrderResult> {
   // Prendas sueltas por variante y conjuntos por línea (mismo conjunto con las mismas tallas = una línea).
   const quantities = new Map<string, number>();
   const outfitRequests = new Map<string, { outfitId: string; variantIds: string[]; quantity: number }>();
@@ -242,7 +243,7 @@ export async function placeOrder(db: Db, input: CheckoutInput): Promise<PlaceOrd
         }));
       });
       await tx.insert(orderItems).values([...singleItems, ...outfitItems]);
-      await tx.insert(orderStatusHistory).values({ orderId: order.id, toStatus: "pendiente", note: "Pedido creado en la web" });
+      await tx.insert(orderStatusHistory).values({ orderId: order.id, toStatus: "pendiente", note: source });
 
       return {
         ok: true as const,
