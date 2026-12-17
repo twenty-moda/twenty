@@ -115,6 +115,7 @@ function data(over: Partial<BotData> = {}): BotData {
     agencies: async () => agencies,
     courierTracking: async () => null,
     placeOrder: async () => ({ ok: true, orderId: "11111111-2222-3333-4444-555555555555", number: 1024, totalCents: 9000 }),
+    submitPaymentProof: async () => ({ ok: true }),
     ...over,
   };
 }
@@ -167,6 +168,24 @@ describe("buscar_productos", () => {
     expect(none).toMatchObject({ total: 0, categorias_con_stock: ["PANTALONES", "POLO"] });
   });
 
+  it("con la foto del color buscado o la de portada, en JPEG para WhatsApp", async () => {
+    const withPhotos = [
+      card({
+        slug: "baggy-cruz",
+        name: "Baggy Cruz",
+        image: { path: "item/baggy-portada.webp", alt: "" },
+        colors: [
+          { slug: "negro", name: "Negro", hex: null, inStock: true, image: "item/baggy-negro.webp" },
+          { slug: "azul", name: "Azul", hex: null, inStock: true, image: null },
+        ],
+      }),
+    ];
+    const d = data({ productCards: async () => withPhotos });
+    expect((await run("buscar_productos", { texto: "baggy" }, d)).productos[0].foto).toBe("https://tienda.test/api/email-image/item/baggy-portada.webp?w=1080");
+    expect((await run("buscar_productos", { texto: "baggy", color: "negro" }, d)).productos[0].foto).toBe("https://tienda.test/api/email-image/item/baggy-negro.webp?w=1080");
+    expect((await run("buscar_productos", { texto: "polo" })).productos[0].foto).toBeUndefined();
+  });
+
   it("sin filtros, los destacados primero y nunca los agotados", async () => {
     const res = await run("buscar_productos", {});
     expect(res.productos.map((p: Res) => p.producto)).toEqual(["polo-boxy", "baggy-cruz"]);
@@ -187,6 +206,17 @@ describe("ver_producto", () => {
       { color: "Azul", tallas: [{ talla: "30", disponibilidad: "agotada" }] },
     ]);
     expect(res).toMatchObject({ precio: "S/ 90", guia_de_tallas: "30: cintura 76 cm", promocion: "2 x S/ 100 (2 X 100)" });
+  });
+
+  it("hasta dos fotos por color", async () => {
+    const images = ["a", "b", "c"].map((n) => ({ path: `item/baggy-${n}.webp`, alt: "" }));
+    const withPhotos = { ...baggy, colors: [{ ...baggy.colors[0], images }, baggy.colors[1]] };
+    const res = await run("ver_producto", { producto: "baggy-cruz" }, data({ product: async () => withPhotos }));
+    expect(res.colores[0].fotos).toEqual([
+      "https://tienda.test/api/email-image/item/baggy-a.webp?w=1080",
+      "https://tienda.test/api/email-image/item/baggy-b.webp?w=1080",
+    ]);
+    expect(res.colores[1].fotos).toBeUndefined();
   });
 
   it("también por el nombre; si no existe, un error para la IA", async () => {
@@ -249,6 +279,17 @@ describe("crear_pedido", () => {
     });
     expect(res).toMatchObject({ numero: 1024, total: "S/ 102", enlace_de_pago: "https://tienda.test/pedido/abc" });
     expect(res.como_pagar).toContain("2 horas");
+    expect(res.como_pagar).toContain("El QR está en el enlace");
+  });
+
+  it("Yape o Plin: el QR de la tienda para mandárselo al cliente y la captura por el chat", async () => {
+    const withQr = { ...settings, payments: { ...settings.payments, walletQr: "pagos/qr-1a2b.webp", walletName: "TWENTY SAC" } } as SiteSettings;
+    const res = await run("crear_pedido", order(), data({ settings: async () => withQr }));
+    expect(res.yape_plin).toEqual({ qr: "https://tienda.test/api/email-image/pagos/qr-1a2b.webp?w=1080", titular: "TWENTY SAC" });
+    expect(res.como_pagar).toContain("S/ 90");
+    expect(res.como_pagar).toContain("captura");
+    const card = await run("crear_pedido", order({ pago: "tarjeta" }), data({ settings: async () => withQr }));
+    expect(card.yape_plin).toBeUndefined();
   });
 
   it("envío a agencia: manda la agencia elegida", async () => {
@@ -281,9 +322,17 @@ describe("info_tienda y errores", () => {
   it("formas de pago según lo prendido y con llaves", async () => {
     expect((await run("info_tienda", {})).formas_de_pago).toHaveLength(2);
     const res = await run("info_tienda", {}, data({ cardConfigured: false }));
-    expect(res.formas_de_pago).toEqual(["Yape o Plin con QR (en el enlace del pedido, subiendo la captura)"]);
+    expect(res.formas_de_pago).toEqual(["Yape o Plin con QR (al crear el pedido se le manda el QR, y la captura se recibe por este chat o en el enlace del pedido)"]);
     expect(res.promociones).toEqual(["2 x S/ 100 (2 X 100)"]);
     expect(res.tienda).toMatchObject({ direccion: "Jr. Gamarra 123" });
+  });
+
+  it("captura del pago: si la API no encontró la foto, que la mande otra vez", async () => {
+    const submitPaymentProof = vi.fn<BotData["submitPaymentProof"]>();
+    const res = await run("registrar_captura_de_pago", { numero: 1024, captura: "foto_12345678" }, data({ submitPaymentProof }));
+    expect(res.error).toContain("mande la captura");
+    expect((await run("registrar_captura_de_pago", { captura: { mime_type: "image/jpeg", base64: "AA==" } })).error).toContain("numero");
+    expect(submitPaymentProof).not.toHaveBeenCalled();
   });
 
   it("herramienta desconocida o entrada inválida", async () => {

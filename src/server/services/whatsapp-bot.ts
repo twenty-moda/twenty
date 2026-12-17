@@ -9,13 +9,14 @@ import { desc, eq } from "drizzle-orm";
 import { z } from "zod";
 import { checkoutSchema, normalizePhone, type CheckoutInput } from "@/lib/checkout-schema";
 import { COURIER_NAME, methodCourier, type Courier, type CourierAgency, type CourierTracking } from "@/lib/couriers";
+import { emailImageSrc, WHATSAPP_IMAGE_WIDTH } from "@/lib/email-images";
 import { formatPrice } from "@/lib/money";
 import { STATUS_INFO, WALLET_PROOF_WINDOW_HOURS } from "@/lib/order-status";
 import { shippingOptions, type DistrictInfo, type ShippingMethodInfo } from "@/lib/shipping";
 import { matchesAllWords, normalizeText } from "@/lib/slug";
 import type { Db } from "../db/client";
 import { orders } from "../db/schema";
-import type { ProductCard, StoreProduct } from "./catalog";
+import type { ImageRef, ProductCard, StoreProduct } from "./catalog";
 import type { SiteSettings } from "./content";
 import { CARD_PAYMENT_WINDOW_MINUTES, findOrderIdForTracking, getOrderForCustomer, getOrderTracking } from "./orders";
 
@@ -42,6 +43,8 @@ export type BotData = {
   courierTracking(courier: Courier, number: string, code: string): Promise<CourierTracking | null>;
   /** Crea el pedido igual que el checkout (forma de pago, límites, stock, avisos). */
   placeOrder(input: CheckoutInput): Promise<PlacedOrder>;
+  /** Guarda la captura del pago con Yape/Plin igual que /pedido/[id] (pasa a "por verificar" y avisa al equipo). */
+  submitPaymentProof(orderId: string, image: Buffer): Promise<{ ok: true } | { ok: false; message: string }>;
 };
 
 export type ToolDefinition = { name: string; description: string; input_schema: Record<string, unknown> };
@@ -61,7 +64,7 @@ export const BOT_TOOLS: ToolDefinition[] = [
   {
     name: "buscar_productos",
     description:
-      "Busca prendas con stock en el catálogo de la tienda. Devuelve nombre, precio, promoción, colores con stock, tallas (de todos los colores juntos) y el enlace. " +
+      "Busca prendas con stock en el catálogo de la tienda. Devuelve nombre, precio, promoción, colores con stock, tallas (de todos los colores juntos), el enlace y una foto (`foto`, del color buscado o la de portada). " +
       "Con color o talla, solo devuelve las prendas que tienen esa combinación con stock y en `con_stock_para_lo_pedido` qué tallas hay en cada color que coincide. " +
       "Úsala para cualquier pregunta de productos, precios o disponibilidad. Sin filtros devuelve los destacados.",
     input_schema: {
@@ -79,7 +82,7 @@ export const BOT_TOOLS: ToolDefinition[] = [
   {
     name: "ver_producto",
     description:
-      "Detalle de una prenda: descripción, guía de tallas, y cada color con sus tallas, precio y disponibilidad. " +
+      "Detalle de una prenda: descripción, guía de tallas, y cada color con sus fotos, tallas, precio y disponibilidad. " +
       "Úsala antes de confirmar color y talla de un pedido.",
     input_schema: {
       type: "object",
@@ -104,15 +107,17 @@ export const BOT_TOOLS: ToolDefinition[] = [
   {
     name: "estado_pedido",
     description:
-      "Estado de un pedido de la web. Con el número de pedido, su estado y el seguimiento del envío; si el pedido es de este mismo celular, también el detalle y el enlace. " +
+      "Estado de un pedido de la web. Con el número de pedido, su estado y el seguimiento del envío; si el pedido es de este mismo celular, también el detalle, el enlace " +
+      "y, si falta pagar con Yape o Plin, el QR. " +
       "Sin número, los últimos pedidos hechos con este celular.",
     input_schema: { type: "object", properties: { numero: { type: "integer", description: "Número de pedido, ej. 1024." } } },
   },
   {
     name: "crear_pedido",
     description:
-      "Crea el pedido (aparta el stock) y devuelve el enlace donde el cliente paga. Solo después de que el cliente confirme prendas, color, talla, cantidad, entrega, " +
-      "nombre, email y documento. Para la entrega usa un `metodo` y, si corresponde, el distrito y la agencia que devolvió opciones_de_envio.",
+      "Crea el pedido (aparta el stock) y devuelve cómo pagar: con tarjeta, el enlace de pago; con Yape o Plin, el QR para mandárselo al cliente. " +
+      "Solo después de que el cliente confirme prendas, color, talla, cantidad, entrega, nombre, email y documento. " +
+      "Para la entrega usa un `metodo` y, si corresponde, el distrito y la agencia que devolvió opciones_de_envio.",
     input_schema: {
       type: "object",
       properties: {
@@ -160,7 +165,11 @@ export const BOT_TOOLS: ToolDefinition[] = [
           },
           required: ["metodo"],
         },
-        pago: { type: "string", enum: ["tarjeta", "yape_plin"], description: "Las dos se pagan en el enlace del pedido." },
+        pago: {
+          type: "string",
+          enum: ["tarjeta", "yape_plin"],
+          description: "tarjeta: se paga en el enlace del pedido. yape_plin: con el QR; la captura la manda por este chat (o la sube en el enlace).",
+        },
         comprobante: {
           type: "object",
           properties: { tipo: { type: "string", enum: ["boleta", "factura"] }, ruc: { type: "string" }, razon_social: { type: "string" } },
@@ -169,6 +178,21 @@ export const BOT_TOOLS: ToolDefinition[] = [
         nota: { type: "string", description: "Indicaciones del cliente para la tienda." },
       },
       required: ["prendas", "cliente", "entrega", "pago"],
+    },
+  },
+  {
+    name: "registrar_captura_de_pago",
+    description:
+      "Guarda la captura del pago con Yape o Plin que el cliente mandó por este chat, para un pedido suyo (hecho con este celular) que espera el pago. " +
+      "Antes mira la imagen: que sea un pago de Yape o Plin y que el monto coincida con el total del pedido; si no, pregúntale. " +
+      "El pedido pasa a «Pago por verificar» y el equipo confirma el pago.",
+    input_schema: {
+      type: "object",
+      properties: {
+        numero: { type: "integer", description: "Número del pedido." },
+        captura: { type: "string", description: "La referencia de la imagen que mandó el cliente (foto_…)." },
+      },
+      required: ["numero", "captura"],
     },
   },
   {
@@ -194,6 +218,20 @@ const productInput = z.object({ producto: str(200) });
 const shippingInput = z.object({ distrito: str(80), provincia: z.string().trim().max(80).optional(), departamento: z.string().trim().max(80).optional() });
 
 const statusInput = z.object({ numero: z.coerce.number().int().positive().max(100_000_000).optional() });
+
+/** Como en /pedido/[id]: una captura de pantalla pesa mucho menos. */
+const MAX_PROOF_BYTES = 4 * 1024 * 1024;
+/**
+ * La IA pasa la referencia de la foto (foto_…) y la API del bot la cambia por la imagen antes de llamar aquí. Si llega
+ * el texto, la API no encontró esa foto en el chat.
+ */
+const proofInput = z.object({
+  numero: z.coerce.number().int().positive().max(100_000_000),
+  captura: z.union([
+    z.object({ mime_type: z.string().max(100), base64: z.string().min(1).max(Math.ceil((MAX_PROOF_BYTES * 4) / 3) + 4) }),
+    z.string().max(100),
+  ]),
+});
 
 const pick = z.object({ color: z.string().trim().max(60).optional(), talla: z.string().trim().max(20).optional() });
 const orderInput = z.object({
@@ -237,6 +275,8 @@ export async function runBotTool(data: BotData, name: string, rawInput: unknown,
       return withInput(statusInput, input, (i) => orderStatus(data, i.numero, context));
     case "crear_pedido":
       return withInput(orderInput, input, (i) => createOrder(data, i, context));
+    case "registrar_captura_de_pago":
+      return withInput(proofInput, input, (i) => registerPaymentProof(data, i, context));
     case "info_tienda":
       return storeInfo(data);
     default:
@@ -257,6 +297,16 @@ async function withInput<T>(schema: z.ZodType<T>, raw: unknown, run: (input: T) 
 
 function productUrl(data: BotData, slug: string, colorSlug?: string) {
   return `${data.baseUrl}/product/${slug}${colorSlug ? `?color=${encodeURIComponent(colorSlug)}` : ""}`;
+}
+
+/** Foto para WhatsApp: en JPEG (no acepta WebP), por /api/email-image. */
+function photo(data: BotData, path: string | null | undefined) {
+  return path ? emailImageSrc(path, data.baseUrl, WHATSAPP_IMAGE_WIDTH) : undefined;
+}
+
+function photos(data: BotData, images: ImageRef[] | undefined, max: number) {
+  const list = (images ?? []).slice(0, max).map((image) => photo(data, image.path)!);
+  return list.length ? list : undefined;
 }
 
 function promoText(promo: { name: string; quantity: number; bundlePriceCents: number } | null) {
@@ -316,6 +366,7 @@ export async function searchProducts(data: BotData, input: z.infer<typeof search
       tallas_entre_todos_los_colores: card.sizes,
       con_stock_para_lo_pedido: combos ?? undefined,
       url: productUrl(data, card.slug, color?.slug),
+      foto: photo(data, color?.image ?? card.image?.path),
     };
   });
   if (!productos.length) {
@@ -397,10 +448,10 @@ function availability(stock: number) {
   return "disponible";
 }
 
-type Options = { colors: { id: string; slug: string; name: string }[]; sizes: { id: string; label: string }[]; variants: { id: string; colorId: string; sizeId: string; priceCents: number; compareAtPriceCents: number | null; stock: number }[] };
+type Options = { colors: { id: string; slug: string; name: string; images?: ImageRef[] }[]; sizes: { id: string; label: string }[]; variants: { id: string; colorId: string; sizeId: string; priceCents: number; compareAtPriceCents: number | null; stock: number }[] };
 
-/** Cada color con sus tallas (precio solo si cambia entre tallas). */
-function optionsTable(options: Options) {
+/** Cada color con sus fotos y tallas (precio solo si cambia entre tallas). */
+function optionsTable(data: BotData, options: Options, photosPerColor: number) {
   const base = Math.min(...options.variants.map((v) => v.priceCents));
   return options.colors
     .map((color) => {
@@ -409,7 +460,7 @@ function optionsTable(options: Options) {
         if (!v) return [];
         return [{ talla: size.label, disponibilidad: availability(v.stock), precio: v.priceCents !== base ? soles(v.priceCents) : undefined }];
       });
-      return { color: color.name, tallas };
+      return { color: color.name, fotos: photos(data, color.images, photosPerColor), tallas };
     })
     .filter((c) => c.tallas.length);
 }
@@ -437,12 +488,13 @@ export async function describeProduct(data: BotData, query: string): Promise<Too
       tipo: "conjunto",
       precio: soles(product.priceCents),
       precio_por_separado: product.compareAtPriceCents ? soles(product.compareAtPriceCents) : undefined,
+      fotos: photos(data, product.images, 2),
       piezas: product.pieces.map((piece, i) => ({
         orden: i + 1,
         pieza: piece.label,
         nombre: piece.name,
         guia_de_tallas: clip(piece.sizeGuide, 400),
-        colores: optionsTable(piece),
+        colores: optionsTable(data, piece, 1),
       })),
       nota: "Para pedirlo, en crear_pedido manda `piezas` con color y talla de cada pieza en este orden.",
     };
@@ -455,7 +507,7 @@ export async function describeProduct(data: BotData, query: string): Promise<Too
     precio_antes: Math.max(...compare) > Math.min(...prices) ? soles(Math.max(...compare)) : undefined,
     promocion: promoText(product.promotion),
     guia_de_tallas: clip(product.sizeGuide, 600),
-    colores: optionsTable(product),
+    colores: optionsTable(data, product, 2),
   };
 }
 
@@ -592,12 +644,15 @@ export async function orderStatus(data: BotData, number: number | undefined, con
   const id = await findOrderIdForTracking(data.db, number, phone);
   const detail = id ? await getOrderForCustomer(data.db, id) : null;
   if (!detail) return { ...result, nota: "El detalle solo se da si escribe desde el celular del pedido; si no, está en el enlace de su correo." };
+  // Falta pagar con Yape/Plin: el QR para mandárselo otra vez si lo pide.
+  const qr = detail.paymentMethod === "yape_plin" && order.status === "pendiente" ? photo(data, (await data.settings()).payments.walletQr || null) : undefined;
   return {
     ...result,
     total: soles(detail.totalCents),
     pago: detail.paymentMethod === "tarjeta" ? "tarjeta" : detail.paymentMethod === "yape_plin" ? "Yape/Plin" : detail.paymentMethod,
     prendas: detail.items.map((i) => `${i.quantity} × ${i.productName} ${i.colorName ?? ""} ${i.sizeLabel ?? ""}`.replace(/\s+/g, " ").trim()),
     enlace: `${data.baseUrl}/pedido/${detail.id}`,
+    yape_plin: qr ? { qr, como_pagar: `Que pague exactamente ${soles(detail.totalCents)} con el QR y te mande aquí la captura.` } : undefined,
   };
 }
 
@@ -661,15 +716,47 @@ export async function createOrder(data: BotData, input: z.infer<typeof orderInpu
   const placed = await data.placeOrder(parsed.data);
   if (!placed.ok) return { error: placed.message };
   const link = `${data.baseUrl}/pedido/${placed.orderId}`;
+  const total = soles(placed.totalCents);
+  if (input.pago === "tarjeta") {
+    return {
+      numero: placed.number,
+      total,
+      enlace_de_pago: link,
+      como_pagar: `Paga con tarjeta en el enlace. Si no se paga en ${CARD_PAYMENT_WINDOW_MINUTES} minutos, el pedido se anula y las prendas vuelven a la venta.`,
+      nota: "Mándale al cliente el enlace completo tal cual. Le llega también la confirmación al correo.",
+    };
+  }
+  const { payments } = await data.settings();
+  const qr = photo(data, payments.walletQr || null);
   return {
     numero: placed.number,
-    total: soles(placed.totalCents),
+    total,
     enlace_de_pago: link,
+    yape_plin: { qr, titular: payments.walletName || undefined, indicaciones: payments.walletDescription || undefined },
     como_pagar:
-      input.pago === "tarjeta"
-        ? `Paga con tarjeta en el enlace. Si no se paga en ${CARD_PAYMENT_WINDOW_MINUTES} minutos, el pedido se anula y las prendas vuelven a la venta.`
-        : `En el enlace está el QR de Yape/Plin: paga y sube ahí la captura. Sin captura, el pedido se anula a las ${WALLET_PROOF_WINDOW_HOURS} horas.`,
-    nota: "Mándale al cliente el enlace completo tal cual. Le llega también la confirmación al correo.",
+      `${qr ? "Mándale la foto del QR (`yape_plin.qr`)" : "El QR está en el enlace del pedido"} para que pague exactamente ${total} con Yape o Plin, ` +
+      `y que te mande aquí la captura del pago (o que la suba en el enlace). Sin captura, el pedido se anula a las ${WALLET_PROOF_WINDOW_HOURS} horas.`,
+    nota: "Mándale también el enlace completo tal cual (ahí ve su pedido). Le llega la confirmación al correo.",
+  };
+}
+
+export async function registerPaymentProof(data: BotData, input: z.infer<typeof proofInput>, context: BotContext): Promise<ToolResult> {
+  if (typeof input.captura === "string") {
+    return { error: "No encontré esa imagen en el chat. Pídele al cliente que mande la captura del pago otra vez." };
+  }
+  // Solo pedidos de este mismo celular: el número de pedido es correlativo.
+  const orderId = await findOrderIdForTracking(data.db, input.numero, chatPhone(context.waId));
+  if (!orderId) {
+    return { error: `El pedido ${input.numero} no se hizo con este celular. Que suba la captura en el enlace de su pedido (está en su correo) o pásalo con una persona.` };
+  }
+  const image = Buffer.from(input.captura.base64, "base64");
+  if (!image.length || image.length > MAX_PROOF_BYTES) return { error: "La imagen es muy pesada. Pídele la captura de pantalla del pago." };
+  const result = await data.submitPaymentProof(orderId, image);
+  if (!result.ok) return { error: result.message };
+  return {
+    numero: input.numero,
+    estado: STATUS_INFO.por_verificar.customerLabel,
+    nota: "Captura guardada. Avísale que el equipo está verificando el pago y que le llega la confirmación al correo.",
   };
 }
 
@@ -696,7 +783,7 @@ export async function storeInfo(data: BotData): Promise<ToolResult> {
   const { store, contact, payments, productInfo, faqs, socials } = settings;
   const pagos = [
     data.cardConfigured && payments.culqiEnabled ? "tarjeta de crédito o débito (en el enlace del pedido)" : null,
-    payments.walletEnabled ? `${payments.walletName || "Yape o Plin"} con QR (en el enlace del pedido, subiendo la captura)` : null,
+    payments.walletEnabled ? "Yape o Plin con QR (al crear el pedido se le manda el QR, y la captura se recibe por este chat o en el enlace del pedido)" : null,
   ].filter(Boolean);
   const promos = new Map<string, string>();
   for (const card of cards) if (card.promotion) promos.set(card.promotion.id, promoText(card.promotion)!);

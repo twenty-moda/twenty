@@ -3,6 +3,8 @@ import type { CheckoutFieldErrors } from "@/lib/checkout-schema";
 import { culqiConfig } from "@/lib/culqi-config";
 import { appUrl } from "@/lib/links";
 import { getDb } from "@/server/db/client";
+import { notifyAfterResponse } from "@/server/order-events";
+import { InvalidProofError, processProofImage, submitPaymentProof } from "@/server/services/payment-proofs";
 import type { BotData } from "@/server/services/whatsapp-bot";
 import { paymentUnavailable, submitOrder } from "@/server/submit-order";
 import {
@@ -53,6 +55,18 @@ export function botData(): BotData {
       const result = await submitOrder(db, input, { agencies: getCourierAgencies, source: "Pedido creado por el bot de WhatsApp" });
       if (!result.ok) return { ok: false, message: firstError(result.errors) };
       return { ok: true, orderId: result.orderId, number: result.number, totalCents: result.totalCents };
+    },
+    /** Lo mismo que `uploadPaymentProofAction` de /pedido/[id]: el cliente la mandó por el chat en vez de subirla. */
+    async submitPaymentProof(orderId, image) {
+      try {
+        const result = await submitPaymentProof(db, orderId, await processProofImage(image));
+        if (!result.ok) return result;
+        notifyAfterResponse(...(result.change ? [{ type: "status" as const, change: result.change }] : []), { type: "proof", orderId, proofId: result.proofId });
+        return { ok: true };
+      } catch (error) {
+        if (error instanceof InvalidProofError) return { ok: false, message: error.message };
+        throw error;
+      }
     },
   };
 }
