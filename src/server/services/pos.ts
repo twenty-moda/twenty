@@ -589,9 +589,21 @@ const rejectedVoid = (baja: VoidResult) =>
 
 type VoidTarget = { documentType: string; series: string; number: number };
 
+const voidableDocument = (sale: VoidTarget) => (sale.documentType === "boleta" ? "boleta" : sale.documentType === "factura" ? "factura" : null);
+
+/**
+ * Si el comprobante ya está de baja en SUNAT, la baja aceptada; si sigue vigente, null. Solo consulta su estado: no
+ * manda nada. Pasa cuando una baja que SUNAT rechazó la vuelve a mandar la API en otro resumen y ese sí se acepta.
+ */
+async function voidedInSunat(client: SunatClient, sale: VoidTarget): Promise<VoidResult | null> {
+  const documento = voidableDocument(sale);
+  if (!documento || !client.documentVoid) return null;
+  return client.documentVoid({ documento, serie: sale.series, numero: sale.number });
+}
+
 /** Pide la baja de una boleta o factura aceptada. Un error de la API (400, 5xx) o de red no es una baja. */
 async function requestVoid(client: SunatClient, sale: VoidTarget, reason: string): Promise<{ ok: true; baja: VoidResult } | Fail> {
-  const documento = sale.documentType === "boleta" ? "boleta" : sale.documentType === "factura" ? "factura" : null;
+  const documento = voidableDocument(sale);
   if (!documento) return { ok: false, message: "Solo una boleta o una factura se da de baja en SUNAT." };
   try {
     return { ok: true, baja: await client.voidDocument({ documento, serie: sale.series, numero: sale.number, motivo: reason.slice(0, 100) }) };
@@ -628,7 +640,9 @@ export async function voidSale(db: Db, input: { saleId: string; reason: string; 
     if (doc.sunatStatus === "pendiente") return { ok: false, message: "El comprobante todavía no tiene respuesta de SUNAT: reintenta el envío antes de anular." };
     if (doc.sunatStatus === "aceptado") {
       if (!client) return { ok: false, message: "Falta conectar la API de SUNAT para dar de baja el comprobante." };
-      const sent = await requestVoid(client, doc, reason);
+      // Si ya está de baja en SUNAT no se pide otra (sin respuesta a la consulta, se pide como siempre).
+      const already = await voidedInSunat(client, doc).catch(() => null);
+      const sent = already ? { ok: true as const, baja: already } : await requestVoid(client, doc, reason);
       if (!sent.ok) return sent;
       await db.update(posSales).set(voidFields(sent.baja)).where(eq(posSales.id, doc.id));
       // Rechazada: el comprobante sigue vigente, así que la venta tampoco se anula (se puede volver a intentar).
@@ -665,8 +679,9 @@ export async function voidSale(db: Db, input: { saleId: string; reason: string; 
 }
 
 /**
- * La baja de una venta ya anulada que no quedó aceptada: si está PENDIENTE con su resumen, se consulta en SUNAT (no se
- * manda otra); si SUNAT la rechazó (o se perdió el resumen), se vuelve a pedir con el mismo motivo.
+ * La baja de una venta ya anulada que no quedó aceptada. Primero se mira el comprobante: si ya está de baja en SUNAT,
+ * queda aceptada sin mandar nada. Si no, y está PENDIENTE con su resumen, se consulta el resumen (no se manda otra);
+ * si SUNAT la rechazó (o se perdió el resumen), se vuelve a pedir con el mismo motivo.
  */
 export async function retrySaleVoid(db: Db, saleId: string, client: SunatClient | null): Promise<{ ok: true; status: string; message: string | null } | Fail> {
   const [sale] = await db.select().from(posSales).where(eq(posSales.id, saleId)).limit(1);
@@ -676,7 +691,10 @@ export async function retrySaleVoid(db: Db, saleId: string, client: SunatClient 
   if (sale.sunatVoidStatus === "ACEPTADO") return { ok: true, status: "ACEPTADO", message: sale.sunatVoidMessage };
   if (!client) return { ok: false, message: "Falta conectar la API de SUNAT para dar de baja el comprobante." };
   let baja: VoidResult;
-  if (sale.sunatVoidStatus === "PENDIENTE" && sale.sunatVoidRef && client.voidStatus) {
+  const already = await voidedInSunat(client, sale).catch(() => null);
+  if (already) {
+    baja = already;
+  } else if (sale.sunatVoidStatus === "PENDIENTE" && sale.sunatVoidRef && client.voidStatus) {
     try {
       baja = await client.voidStatus(sale.sunatVoidRef);
     } catch (error) {
@@ -691,24 +709,39 @@ export async function retrySaleVoid(db: Db, saleId: string, client: SunatClient 
   return { ok: true, status: baja.status, message: baja.status === "RECHAZADO" ? rejectedVoid(baja) : baja.message };
 }
 
-/** Las bajas que quedaron PENDIENTE (SUNAT procesa el resumen por ticket): las corre el cron de SUNAT. */
+/**
+ * Las bajas de ventas anuladas que no quedaron aceptadas (PENDIENTE o RECHAZADO): las corre el cron de SUNAT y solo
+ * consulta, nunca pide una baja. Primero el comprobante: si ya está de baja en SUNAT, la baja queda aceptada (aunque
+ * haya ido en otro resumen, como cuando la API vuelve a mandar una rechazada). Si sigue vigente y la baja está
+ * PENDIENTE con su resumen, se consulta el resumen. Una rechazada con el comprobante vigente se queda así: se vuelve a
+ * pedir desde la venta.
+ */
 export async function refreshPendingVoids(db: Db, client: SunatClient | null, { limit = 20 }: { limit?: number } = {}) {
-  const check = client?.voidStatus?.bind(client);
-  if (!check) return { checked: 0, resolved: 0 };
+  if (!client || (!client.documentVoid && !client.voidStatus)) return { checked: 0, resolved: 0 };
   const pending = await db
-    .select({ id: posSales.id, ref: posSales.sunatVoidRef })
+    .select({ id: posSales.id, documentType: posSales.documentType, series: posSales.series, number: posSales.number, voidStatus: posSales.sunatVoidStatus, ref: posSales.sunatVoidRef })
     .from(posSales)
-    .where(and(eq(posSales.sunatVoidStatus, "PENDIENTE"), sql`${posSales.sunatVoidRef} is not null`))
-    .orderBy(asc(posSales.voidedAt))
+    .where(
+      and(
+        eq(posSales.status, "anulada"),
+        eq(posSales.sunatStatus, "aceptado"),
+        inArray(posSales.documentType, ["boleta", "factura"]),
+        inArray(posSales.sunatVoidStatus, ["PENDIENTE", "RECHAZADO"]),
+      ),
+    )
+    // Las pendientes primero y después las más recientes: una rechazada vieja no deja sin consultar a las nuevas.
+    .orderBy(sql`${posSales.sunatVoidStatus} = 'PENDIENTE' desc`, desc(posSales.voidedAt))
     .limit(limit);
   let resolved = 0;
-  for (const { id, ref } of pending) {
+  for (const sale of pending) {
     try {
-      const baja = await check(ref!);
-      await db.update(posSales).set(voidFields(baja)).where(eq(posSales.id, id));
-      if (baja.status !== "PENDIENTE") resolved++;
+      let baja = await voidedInSunat(client, sale);
+      if (!baja && sale.voidStatus === "PENDIENTE" && sale.ref && client.voidStatus) baja = await client.voidStatus(sale.ref);
+      if (!baja) continue;
+      await db.update(posSales).set(voidFields(baja)).where(eq(posSales.id, sale.id));
+      if (baja.status !== "PENDIENTE" && baja.status !== sale.voidStatus) resolved++;
     } catch (error) {
-      console.warn("[sunat] no se pudo consultar la baja", ref, error instanceof Error ? error.message : error);
+      console.warn("[sunat] no se pudo consultar la baja", `${sale.series}-${sale.number}`, error instanceof Error ? error.message : error);
     }
   }
   return { checked: pending.length, resolved };

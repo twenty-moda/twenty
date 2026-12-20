@@ -37,7 +37,7 @@ export function SaleVoidStatus({ saleId, status, code, message, voidRef, voided,
       {upper === "RECHAZADO" ? (
         <p className="text-sm">
           {voided
-            ? "La venta está anulada aquí, pero en SUNAT el comprobante sigue vigente: hay que volver a pedir la baja."
+            ? "La venta está anulada aquí, pero en SUNAT el comprobante sigue vigente. Se vuelve a consultar sola cada hora; si sigue vigente, hay que volver a pedir la baja."
             : "La venta no se anuló: en SUNAT el comprobante sigue vigente."}
         </p>
       ) : upper === "PENDIENTE" ? (

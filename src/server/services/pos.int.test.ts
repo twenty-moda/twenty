@@ -355,6 +355,81 @@ describe("baja de boletas en SUNAT", () => {
     };
     expect(await retrySaleVoid(db, saleId, already)).toEqual({ ok: true, status: "ACEPTADO", message: "Boleta B005-1 ya fue anulada." });
   });
+
+  /** Un cliente que solo consulta: `annulled` son los números que la API da como ANULADO (dados de baja en SUNAT). */
+  const lookingUp = (annulled: number[]) => {
+    const calls = { void: [] as unknown[], lookup: [] as unknown[] };
+    const client: SunatClient = {
+      ...fakeSunat().client,
+      voidDocument: async (input) => {
+        calls.void.push(input);
+        throw new Error("no debe pedir otra baja");
+      },
+      documentVoid: async (input) => {
+        calls.lookup.push(input);
+        return annulled.includes(input.numero) ? { status: "ACEPTADO", message: "El comprobante fue dado de baja.", code: null, ref: null } : null;
+      },
+    };
+    return { client, calls };
+  };
+  /** Como las dejó el código anterior: la venta anulada y la baja RECHAZADO, sin motivo ni resumen. */
+  const oldRejected = async (saleId: string, status: "anulada" | "pagada" = "anulada") => {
+    await db.update(schema.posSales).set({ status, sunatVoidStatus: "RECHAZADO" }).where(eq(schema.posSales.id, saleId));
+  };
+
+  it("el cron actualiza sola una baja rechazada cuyo comprobante ya está de baja en SUNAT, sin pedir otra", async () => {
+    const accepted = await acceptedBoleta();
+    const stillValid = await acceptedBoleta();
+    const paid = await acceptedBoleta();
+    await oldRejected(accepted);
+    await oldRejected(stillValid);
+    // Una venta pagada (como la B005-349) no la toca el cron, aunque tenga una baja rechazada.
+    await oldRejected(paid, "pagada");
+    expect(await countSunatIssues(db)).toBe(2);
+
+    const { client, calls } = lookingUp([1]);
+    expect(await refreshPendingVoids(db, client)).toEqual({ checked: 2, resolved: 1 });
+    expect(calls.void).toEqual([]);
+    expect(calls.lookup).toHaveLength(2);
+    const detail = await getPosSale(db, accepted);
+    expect([detail?.status, detail?.sunatVoidStatus, detail?.sunatVoidCode, detail?.sunatVoidMessage]).toEqual(["anulada", "ACEPTADO", null, "El comprobante fue dado de baja."]);
+    // Vigente en SUNAT: sigue rechazada y avisando, sin cambios.
+    expect((await getPosSale(db, stillValid))?.sunatVoidStatus).toBe("RECHAZADO");
+    expect([(await getPosSale(db, paid))?.status, (await getPosSale(db, paid))?.sunatVoidStatus]).toEqual(["pagada", "RECHAZADO"]);
+    expect(await countSunatIssues(db)).toBe(1);
+    // La aceptada ya no se vuelve a consultar.
+    expect(await refreshPendingVoids(db, client)).toEqual({ checked: 1, resolved: 0 });
+  });
+
+  it("«Volver a pedir la baja» y «Anular venta» no piden otra si el comprobante ya está de baja en SUNAT", async () => {
+    const voided = await acceptedBoleta();
+    const paid = await acceptedBoleta();
+    await oldRejected(voided);
+    await oldRejected(paid, "pagada");
+    const { client, calls } = lookingUp([1, 2]);
+
+    expect(await retrySaleVoid(db, voided, client)).toEqual({ ok: true, status: "ACEPTADO", message: "El comprobante fue dado de baja." });
+    expect((await getPosSale(db, voided))?.sunatVoidStatus).toBe("ACEPTADO");
+
+    expect((await voidSale(db, { saleId: paid, reason: "Error en el pago", userId: null }, client)).ok).toBe(true);
+    const detail = await getPosSale(db, paid);
+    expect([detail?.status, detail?.sunatVoidStatus]).toEqual(["anulada", "ACEPTADO"]);
+    expect(calls.void).toEqual([]);
+  });
+
+  it("si no hay respuesta a la consulta del comprobante, la baja se pide como siempre", async () => {
+    const saleId = await acceptedBoleta();
+    const { client, calls } = voidedBy([{ status: "PENDIENTE", code: null, message: "En proceso", ref: "RC-20261220-1" }]);
+    const down: SunatClient = {
+      ...client,
+      documentVoid: async () => {
+        throw new Error("sin red");
+      },
+    };
+    expect((await voidSale(db, { saleId, reason: "Error en el pago", userId: null }, down)).ok).toBe(true);
+    expect(calls.void).toHaveLength(1);
+    expect((await getPosSale(db, saleId))?.sunatVoidStatus).toBe("PENDIENTE");
+  });
 });
 
 describe("cambiar el medio de pago", () => {

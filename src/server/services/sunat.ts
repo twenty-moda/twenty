@@ -34,6 +34,11 @@ export type SunatClient = {
   voidDocument(input: { documento: "boleta" | "factura"; serie: string; numero: number; motivo: string }): Promise<VoidResult>;
   /** Estado de una baja ya enviada, por su resumen diario o comunicación de baja ("RC-20261219-1"). */
   voidStatus?(ref: string): Promise<VoidResult>;
+  /**
+   * La baja vista desde el comprobante (solo consulta su estado, no manda nada): ACEPTADO si la API lo da como ANULADO
+   * (dado de baja en SUNAT, aunque haya ido en otro resumen que el guardado); si sigue vigente, null.
+   */
+  documentVoid?(input: { documento: "boleta" | "factura"; serie: string; numero: number }): Promise<VoidResult | null>;
   /** Razón social y dirección por el RUC (padrón de SUNAT). */
   lookupRuc(ruc: string): Promise<{ name: string; address: string | null } | null>;
   /**
@@ -98,6 +103,13 @@ export function sunatClient(baseUrl: string, apiKey: string, fetchImpl: typeof f
       const batch = parseVoidRef(ref);
       if (!batch) throw new SunatApiError(`No se reconoce la baja ${ref}.`, 400);
       return voidResult(await call("/sunat/status", { method: "POST", body: JSON.stringify(batch) }));
+    },
+    async documentVoid(input) {
+      const body = await call("/sunat/status", { method: "POST", body: JSON.stringify(input) });
+      const p = (body.payload ?? {}) as Record<string, unknown>;
+      if (String(p.estado ?? "").toUpperCase() !== "ANULADO") return null;
+      // El código y la descripción de SUNAT que trae son los de la boleta o factura, no los de la baja.
+      return { status: "ACEPTADO", message: text(body.message) ?? "El comprobante fue dado de baja.", code: null, ref: null };
     },
     async lookupRuc(ruc) {
       try {

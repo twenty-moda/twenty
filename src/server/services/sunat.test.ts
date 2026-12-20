@@ -164,6 +164,28 @@ describe("sunatClient", () => {
     expect(parseVoidRef("B005-349")).toBeNull();
   });
 
+  it("la baja vista desde el comprobante: ANULADO es una baja aceptada; vigente, ninguna", async () => {
+    const bodies: unknown[] = [];
+    const urls: string[] = [];
+    const reply = (estado: string, message: string) =>
+      (async (url: string, init: RequestInit) => {
+        urls.push(url);
+        bodies.push(JSON.parse(String(init.body)));
+        // Como responde la API: el código y la descripción de SUNAT son los de la boleta, no los de la baja.
+        return new Response(JSON.stringify({ success: true, message, payload: { estado, serie: "B005", numero: 54, sunat: { codigo: "0", descripcion: "La Boleta numero B005-54, ha sido aceptada" } } }), { status: 200 });
+      }) as unknown as typeof fetch;
+    const doc = { documento: "boleta" as const, serie: "B005", numero: 54 };
+    expect(await sunatClient("https://api/v1", "k", reply("ANULADO", "El comprobante fue dado de baja.")).documentVoid!(doc)).toEqual({
+      status: "ACEPTADO",
+      message: "El comprobante fue dado de baja.",
+      code: null,
+      ref: null,
+    });
+    expect(await sunatClient("https://api/v1", "k", reply("ACEPTADO", "El comprobante fue aceptado por SUNAT.")).documentVoid!(doc)).toBeNull();
+    expect(urls).toEqual(["https://api/v1/sunat/status", "https://api/v1/sunat/status"]);
+    expect(bodies).toEqual([doc, doc]);
+  });
+
   it("un error de validación de la API llega con su mensaje", async () => {
     const client = sunatClient("https://api/v1", "k", respond(400, { statusCode: 400, message: "El DNI del cliente debe tener 8 dígitos" }));
     await expect(client.emit({}, "x")).rejects.toEqual(new SunatApiError("El DNI del cliente debe tener 8 dígitos", 400));
