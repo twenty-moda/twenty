@@ -7,7 +7,7 @@ import { appUrl } from "@/lib/links";
 import { formatPrice } from "@/lib/money";
 import { formatDocNumber, PAYMENT_LABEL } from "@/lib/pos";
 import { getDb } from "@/server/db/client";
-import { voidSale } from "@/server/services/pos";
+import { changeSalePayments, retrySaleVoid, voidSale, type PaymentChangeInput } from "@/server/services/pos";
 import { registerReturn, returnInputSchema, sendReturnToSunat } from "@/server/services/pos-returns";
 import { setSaleEmail } from "@/server/services/receipt-emails";
 import { sunatFromEnv } from "@/server/services/sunat";
@@ -48,6 +48,32 @@ export async function voidSaleAction(saleId: string, _: ActionState, fd: FormDat
   revalidateProducts(result.productSlugs);
   refresh();
   return success("Venta anulada: las prendas volvieron al stock de la tienda.");
+}
+
+/** La baja de una venta anulada que SUNAT rechazó o que sigue pendiente: la consulta o la vuelve a pedir. */
+export async function retrySaleVoidAction(saleId: string): Promise<{ ok: true; message: string } | { ok: false; message: string }> {
+  await requireAdmin();
+  const result = await retrySaleVoid(getDb(), saleId, sunatFromEnv());
+  refresh();
+  if (!result.ok) return result;
+  if (result.status === "ACEPTADO") return { ok: true, message: "SUNAT aceptó la baja: el comprobante quedó anulado." };
+  if (result.status === "PENDIENTE") return { ok: true, message: "SUNAT recibió la baja y la está procesando: vuelve a consultar en unos minutos." };
+  return { ok: false, message: result.message ?? "SUNAT rechazó la baja." };
+}
+
+/** Cambiar el medio de pago de una venta cobrada (solo el admin): la boleta o factura no cambia. */
+export async function changeSalePaymentsAction(saleId: string, _: ActionState, fd: FormData): Promise<ActionState> {
+  const admin = await requireAdmin();
+  let payments: unknown;
+  try {
+    payments = JSON.parse(form.text(fd, "payments") || "[]");
+  } catch {
+    payments = [];
+  }
+  const result = await changeSalePayments(getDb(), { saleId, userId: admin.id, payments: payments as PaymentChangeInput["payments"], reason: form.optional(fd, "reason") });
+  if (!result.ok) return failure(result.message);
+  refresh();
+  return success("Medio de pago cambiado: la caja y los reportes ya lo cuentan así.");
 }
 
 /** Devolver prendas: vuelven al stock, el dinero sale de la caja abierta y, si fue boleta o factura, sale la nota de crédito. */

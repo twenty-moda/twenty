@@ -253,6 +253,13 @@
       "when": 1796845987653,
       "tag": "0035_courier-shipments",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797742676614,
+      "tag": "0036_pos-payment-changes",
+      "breakpoints": true
     }
   ]
 }

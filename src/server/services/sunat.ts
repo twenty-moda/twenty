@@ -31,7 +31,9 @@ export class SunatApiError extends Error {
 export type SunatClient = {
   emit(payload: Record<string, unknown>, idempotencyKey: string): Promise<SunatResult>;
   /** Baja de una boleta o factura aceptada (la API arma la comunicación de baja o el resumen diario). */
-  voidDocument(input: { documento: "boleta" | "factura"; serie: string; numero: number; motivo: string }): Promise<{ status: string; message: string | null }>;
+  voidDocument(input: { documento: "boleta" | "factura"; serie: string; numero: number; motivo: string }): Promise<VoidResult>;
+  /** Estado de una baja ya enviada, por su resumen diario o comunicación de baja ("RC-20261219-1"). */
+  voidStatus?(ref: string): Promise<VoidResult>;
   /** Razón social y dirección por el RUC (padrón de SUNAT). */
   lookupRuc(ruc: string): Promise<{ name: string; address: string | null } | null>;
   /**
@@ -42,6 +44,12 @@ export type SunatClient = {
   /** Estado de un comprobante ya emitido (si quedó pendiente, la API le vuelve a preguntar a SUNAT). Lo usa la guía. */
   status?(input: { documento: string; serie: string; numero: number }): Promise<SunatResult>;
 };
+
+/**
+ * Una baja: `status` es el estado del resumen diario (boletas) o de la comunicación de baja (facturas) en SUNAT:
+ * PENDIENTE, ACEPTADO o RECHAZADO. `message` trae el motivo de SUNAT si la rechazó y `ref`, el resumen o la baja.
+ */
+export type VoidResult = { status: string; message: string | null; code?: string | null; ref?: string | null };
 
 const ESTADO: Record<string, SunatResult["status"]> = { ACEPTADO: "aceptado", RECHAZADO: "rechazado" };
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : null);
@@ -84,9 +92,12 @@ export function sunatClient(baseUrl: string, apiKey: string, fetchImpl: typeof f
       return result(await call("/sunat/status", { method: "POST", body: JSON.stringify(input) }));
     },
     async voidDocument({ documento, serie, numero, motivo }) {
-      const body = await call("/sunat/voided", { method: "POST", body: JSON.stringify({ motivo, documento_afectado: { documento, serie, numero } }) });
-      const p = (body.payload ?? {}) as Record<string, unknown>;
-      return { status: String(p.estado ?? "PENDIENTE"), message: text(body.message) };
+      return voidResult(await call("/sunat/voided", { method: "POST", body: JSON.stringify({ motivo, documento_afectado: { documento, serie, numero } }) }));
+    },
+    async voidStatus(ref) {
+      const batch = parseVoidRef(ref);
+      if (!batch) throw new SunatApiError(`No se reconoce la baja ${ref}.`, 400);
+      return voidResult(await call("/sunat/status", { method: "POST", body: JSON.stringify(batch) }));
     },
     async lookupRuc(ruc) {
       try {
@@ -110,6 +121,28 @@ export function sunatClient(baseUrl: string, apiKey: string, fetchImpl: typeof f
       }
     },
   };
+}
+
+/** La respuesta de la API a una baja (o a la consulta de su resumen o comunicación de baja). */
+function voidResult(body: Record<string, unknown>): VoidResult {
+  const p = (body.payload ?? {}) as Record<string, unknown>;
+  const sunat = (p.sunat ?? {}) as Record<string, unknown>;
+  const serie = text(p.serie);
+  const numero = typeof p.numero === "number" || typeof p.numero === "string" ? String(p.numero) : null;
+  return {
+    status: String(p.estado ?? "PENDIENTE").toUpperCase(),
+    // El motivo de SUNAT (si rechazó, por qué); si no hay, el mensaje de la API.
+    message: text(sunat.descripcion) ?? text(body.message),
+    code: text(sunat.codigo),
+    ref: serie && numero ? `${serie}-${numero}` : null,
+  };
+}
+
+/** "RC-20261219-1" → lo que pide /sunat/status. RC = resumen diario (boletas), RA = comunicación de baja (facturas). */
+export function parseVoidRef(ref: string): { documento: "resumen_diario" | "comunicacion_baja"; serie: string; numero: number } | null {
+  const m = /^(R[AC]-\d{8})-(\d+)$/.exec(ref.trim().toUpperCase());
+  if (!m) return null;
+  return { documento: m[1].startsWith("RC") ? "resumen_diario" : "comunicacion_baja", serie: m[1], numero: Number(m[2]) };
 }
 
 /** El cliente de la API si están la URL y la llave de SUNAT; si no, las boletas quedan pendientes hasta configurarla. */

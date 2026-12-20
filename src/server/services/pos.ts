@@ -15,6 +15,7 @@ import {
   expenses,
   orderDocumentSeries,
   posDocumentType,
+  posPaymentChanges,
   posPayments,
   posReturns,
   posSaleItems,
@@ -25,11 +26,12 @@ import {
   sizes,
   users,
   warehouses,
+  type PaymentSnapshot,
 } from "../db/schema";
 import { activePromotionsByProduct } from "./catalog";
 import { listPickerVariants, type PickerVariant } from "./inventory";
 import { InsufficientStockError, moveStock } from "./stock";
-import { salePayload, SunatApiError, type SunatClient } from "./sunat";
+import { salePayload, SunatApiError, type SunatClient, type VoidResult } from "./sunat";
 
 type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 type Conn = Db | Tx;
@@ -571,27 +573,66 @@ export async function retryPendingSunat(db: Db, client: SunatClient | null, { li
   return { checked: pending.length, accepted };
 }
 
+/** Lo que se guarda de una baja en la venta (sin `ref` se conserva el resumen anterior). */
+const voidFields = (baja: VoidResult) => ({
+  sunatVoidStatus: baja.status,
+  sunatVoidCode: baja.code ?? null,
+  sunatVoidMessage: baja.message,
+  ...(baja.ref ? { sunatVoidRef: baja.ref } : {}),
+});
+
+/** La API responde así cuando el comprobante ya quedó de baja (una baja anterior que SUNAT aceptó después). */
+const ALREADY_VOIDED = /ya fue (anulad|dada de baja)/i;
+
+const rejectedVoid = (baja: VoidResult) =>
+  `SUNAT rechazó la baja${baja.code ? ` (código ${baja.code})` : ""}${baja.message ? `: ${baja.message}` : ""}. El comprobante sigue vigente en SUNAT.`;
+
+type VoidTarget = { documentType: string; series: string; number: number };
+
+/** Pide la baja de una boleta o factura aceptada. Un error de la API (400, 5xx) o de red no es una baja. */
+async function requestVoid(client: SunatClient, sale: VoidTarget, reason: string): Promise<{ ok: true; baja: VoidResult } | Fail> {
+  const documento = sale.documentType === "boleta" ? "boleta" : sale.documentType === "factura" ? "factura" : null;
+  if (!documento) return { ok: false, message: "Solo una boleta o una factura se da de baja en SUNAT." };
+  try {
+    return { ok: true, baja: await client.voidDocument({ documento, serie: sale.series, numero: sale.number, motivo: reason.slice(0, 100) }) };
+  } catch (error) {
+    if (error instanceof SunatApiError && ALREADY_VOIDED.test(error.message)) return { ok: true, baja: { status: "ACEPTADO", message: error.message, code: null, ref: null } };
+    return { ok: false, message: error instanceof SunatApiError ? `SUNAT no aceptó la baja: ${error.message}` : "No hubo respuesta de SUNAT para la baja: inténtalo de nuevo." };
+  }
+}
+
 /**
  * Anula una venta de la caja abierta: el stock vuelve a la tienda y sale de los totales de la caja. Si su boleta o
- * factura ya fue aceptada, primero se le pide la baja a SUNAT (si la API la rechaza, no se anula nada).
+ * factura ya fue aceptada, primero se le pide la baja a SUNAT. Si la API no responde o SUNAT rechaza la baja, no se
+ * anula nada (el comprobante sigue vigente) y la venta guarda el motivo. Si la baja queda PENDIENTE (SUNAT procesa
+ * los resúmenes por ticket), la venta se anula y `refreshPendingVoids` la vuelve a consultar.
  */
 export async function voidSale(db: Db, input: { saleId: string; reason: string; userId: string | null }, client: SunatClient | null = null): Promise<{ ok: true; productSlugs: string[] } | Fail> {
   const reason = input.reason.trim();
   if (reason.length < 3) return { ok: false, message: "Escribe por qué se anula." };
-  const [current] = await db.select().from(posSales).where(eq(posSales.id, input.saleId)).limit(1);
+  const [current] = await db
+    .select({ sale: posSales, sessionClosedAt: cashSessions.closedAt })
+    .from(posSales)
+    .innerJoin(cashSessions, eq(cashSessions.id, posSales.cashSessionId))
+    .where(eq(posSales.id, input.saleId))
+    .limit(1);
+  if (!current) return { ok: false, message: "La venta no existe." };
+  if (current.sale.status === "anulada") return { ok: false, message: "La venta ya está anulada." };
+  // Antes de pedir la baja: si la venta no se puede anular, SUNAT no debe darla de baja.
+  if (current.sessionClosedAt) return { ok: false, message: "La caja de esa venta ya se cerró: el cambio o la devolución se registra como una venta nueva o una salida de caja." };
   // Con devoluciones, anular devolvería esas prendas dos veces al stock: se devuelve lo que falta.
   const [{ returns }] = await db.select({ returns: sql<number>`count(*)::int` }).from(posReturns).where(eq(posReturns.saleId, input.saleId));
   if (returns > 0) return { ok: false, message: "Esta venta ya tiene devoluciones: en vez de anularla, devuelve las prendas que faltan." };
-  if (current?.status === "pagada" && (current.documentType === "boleta" || current.documentType === "factura")) {
-    if (current.sunatStatus === "pendiente") return { ok: false, message: "El comprobante todavía no tiene respuesta de SUNAT: reintenta el envío antes de anular." };
-    if (current.sunatStatus === "aceptado") {
+  const doc = current.sale;
+  if (doc.documentType === "boleta" || doc.documentType === "factura") {
+    if (doc.sunatStatus === "pendiente") return { ok: false, message: "El comprobante todavía no tiene respuesta de SUNAT: reintenta el envío antes de anular." };
+    if (doc.sunatStatus === "aceptado") {
       if (!client) return { ok: false, message: "Falta conectar la API de SUNAT para dar de baja el comprobante." };
-      try {
-        const baja = await client.voidDocument({ documento: current.documentType, serie: current.series, numero: current.number, motivo: reason.slice(0, 100) });
-        await db.update(posSales).set({ sunatVoidStatus: baja.status }).where(eq(posSales.id, current.id));
-      } catch (error) {
-        return { ok: false, message: error instanceof SunatApiError ? `SUNAT no aceptó la baja: ${error.message}` : "No hubo respuesta de SUNAT para la baja: inténtalo de nuevo." };
-      }
+      const sent = await requestVoid(client, doc, reason);
+      if (!sent.ok) return sent;
+      await db.update(posSales).set(voidFields(sent.baja)).where(eq(posSales.id, doc.id));
+      // Rechazada: el comprobante sigue vigente, así que la venta tampoco se anula (se puede volver a intentar).
+      if (sent.baja.status === "RECHAZADO") return { ok: false, message: `${rejectedVoid(sent.baja)} La venta no se anuló.` };
     }
   }
   return db.transaction(async (tx) => {
@@ -622,6 +663,132 @@ export async function voidSale(db: Db, input: { saleId: string; reason: string; 
     return { ok: true as const, productSlugs: slugs.map((s) => s.slug) };
   });
 }
+
+/**
+ * La baja de una venta ya anulada que no quedó aceptada: si está PENDIENTE con su resumen, se consulta en SUNAT (no se
+ * manda otra); si SUNAT la rechazó (o se perdió el resumen), se vuelve a pedir con el mismo motivo.
+ */
+export async function retrySaleVoid(db: Db, saleId: string, client: SunatClient | null): Promise<{ ok: true; status: string; message: string | null } | Fail> {
+  const [sale] = await db.select().from(posSales).where(eq(posSales.id, saleId)).limit(1);
+  if (!sale || sale.status !== "anulada" || sale.sunatStatus !== "aceptado" || (sale.documentType !== "boleta" && sale.documentType !== "factura")) {
+    return { ok: false, message: "Esta venta no tiene una baja que reintentar en SUNAT." };
+  }
+  if (sale.sunatVoidStatus === "ACEPTADO") return { ok: true, status: "ACEPTADO", message: sale.sunatVoidMessage };
+  if (!client) return { ok: false, message: "Falta conectar la API de SUNAT para dar de baja el comprobante." };
+  let baja: VoidResult;
+  if (sale.sunatVoidStatus === "PENDIENTE" && sale.sunatVoidRef && client.voidStatus) {
+    try {
+      baja = await client.voidStatus(sale.sunatVoidRef);
+    } catch (error) {
+      return { ok: false, message: error instanceof SunatApiError ? error.message : "No hubo respuesta de SUNAT: inténtalo de nuevo." };
+    }
+  } else {
+    const sent = await requestVoid(client, sale, sale.voidReason ?? "ANULACIÓN DE OPERACIÓN");
+    if (!sent.ok) return sent;
+    baja = sent.baja;
+  }
+  await db.update(posSales).set(voidFields(baja)).where(eq(posSales.id, sale.id));
+  return { ok: true, status: baja.status, message: baja.status === "RECHAZADO" ? rejectedVoid(baja) : baja.message };
+}
+
+/** Las bajas que quedaron PENDIENTE (SUNAT procesa el resumen por ticket): las corre el cron de SUNAT. */
+export async function refreshPendingVoids(db: Db, client: SunatClient | null, { limit = 20 }: { limit?: number } = {}) {
+  const check = client?.voidStatus?.bind(client);
+  if (!check) return { checked: 0, resolved: 0 };
+  const pending = await db
+    .select({ id: posSales.id, ref: posSales.sunatVoidRef })
+    .from(posSales)
+    .where(and(eq(posSales.sunatVoidStatus, "PENDIENTE"), sql`${posSales.sunatVoidRef} is not null`))
+    .orderBy(asc(posSales.voidedAt))
+    .limit(limit);
+  let resolved = 0;
+  for (const { id, ref } of pending) {
+    try {
+      const baja = await check(ref!);
+      await db.update(posSales).set(voidFields(baja)).where(eq(posSales.id, id));
+      if (baja.status !== "PENDIENTE") resolved++;
+    } catch (error) {
+      console.warn("[sunat] no se pudo consultar la baja", ref, error instanceof Error ? error.message : error);
+    }
+  }
+  return { checked: pending.length, resolved };
+}
+
+// ─── Cambiar el medio de pago ────────────────────────────────────────────────
+
+export const paymentChangeSchema = z.object({
+  payments: saleInputSchema.shape.payments,
+  reason: z.string().trim().max(200).nullable(),
+});
+export type PaymentChangeInput = z.input<typeof paymentChangeSchema>;
+
+const snapshot = (p: { method: PaymentMethod; amountCents: number; receivedCents: number | null; reference: string | null }): PaymentSnapshot => ({
+  method: p.method,
+  amountCents: p.amountCents,
+  // Lo recibido solo en efectivo (para el vuelto); la referencia (N° de operación) solo en los demás medios.
+  receivedCents: p.method === "efectivo" ? p.receivedCents : null,
+  reference: p.method === "efectivo" ? null : p.reference?.trim() || null,
+});
+const paymentKey = (rows: PaymentSnapshot[]) =>
+  rows
+    .map((p) => `${p.method}:${p.amountCents}:${p.receivedCents ?? ""}:${p.reference ?? ""}`)
+    .sort()
+    .join("|");
+const cashOf = (rows: { method: PaymentMethod; amountCents: number }[]) => rows.reduce((s, p) => s + (p.method === "efectivo" ? p.amountCents : 0), 0);
+
+/**
+ * Cambia el medio de pago de una venta cobrada sin anularla (pedido de TWENTY, 19/12/2026). La boleta o factura no
+ * cambia: lo que va a SUNAT no lleva el medio de pago. Cambian la caja, el reporte de caja y Reportes, que suman los
+ * pagos. Los pagos nuevos suman exacto el total, como al cobrar. Con la caja ya cerrada su arqueo contó el efectivo:
+ * se puede pasar entre Yape, Plin, tarjeta y transferencia, pero no mover efectivo. Queda en `pos_payment_changes`.
+ */
+export async function changeSalePayments(db: Db, input: { saleId: string; userId: string | null } & PaymentChangeInput): Promise<{ ok: true } | Fail> {
+  const parsed = paymentChangeSchema.safeParse({ payments: input.payments, reason: input.reason });
+  if (!parsed.success) return { ok: false, message: parsed.error.issues[0].message };
+  const after = parsed.data.payments.map(snapshot);
+  return db.transaction(async (tx) => {
+    const [sale] = await tx.select().from(posSales).where(eq(posSales.id, input.saleId)).for("update");
+    if (!sale) return { ok: false as const, message: "La venta no existe." };
+    if (sale.status !== "pagada") return { ok: false as const, message: "La venta está anulada: su pago ya no cuenta en la caja." };
+    const settled = settlePayments(sale.totalCents, after);
+    if (!settled.ok) return settled;
+    const before = (await tx.select().from(posPayments).where(eq(posPayments.saleId, sale.id))).map(snapshot);
+    if (paymentKey(before) === paymentKey(after)) return { ok: false as const, message: "El pago quedó igual: no hay nada que cambiar." };
+    // FOR SHARE, como una venta: la caja no se cierra a mitad del cambio.
+    const [session] = await tx.select({ number: cashSessions.number, closedAt: cashSessions.closedAt }).from(cashSessions).where(eq(cashSessions.id, sale.cashSessionId)).for("share");
+    if (session?.closedAt && cashOf(before) !== cashOf(after)) {
+      return {
+        ok: false as const,
+        message: `La caja #${session.number} ya se cerró y su arqueo contó el efectivo: con la caja cerrada solo se cambia entre Yape, Plin, tarjeta y transferencia.`,
+      };
+    }
+    await tx.delete(posPayments).where(eq(posPayments.saleId, sale.id));
+    await tx.insert(posPayments).values(after.map((p) => ({ saleId: sale.id, ...p })));
+    await tx.update(posSales).set({ changeCents: settled.changeCents }).where(eq(posSales.id, sale.id));
+    await tx.insert(posPaymentChanges).values({ saleId: sale.id, before, after, reason: parsed.data.reason || null, userId: input.userId });
+    return { ok: true as const };
+  });
+}
+
+const changedBy = alias(users, "changed_by");
+
+/** Los cambios del medio de pago de una venta, del más nuevo al más viejo. */
+export async function listPaymentChanges(db: Db, saleId: string) {
+  return db
+    .select({
+      id: posPaymentChanges.id,
+      before: posPaymentChanges.before,
+      after: posPaymentChanges.after,
+      reason: posPaymentChanges.reason,
+      createdAt: posPaymentChanges.createdAt,
+      userName: changedBy.name,
+    })
+    .from(posPaymentChanges)
+    .leftJoin(changedBy, eq(changedBy.id, posPaymentChanges.userId))
+    .where(eq(posPaymentChanges.saleId, saleId))
+    .orderBy(desc(posPaymentChanges.createdAt));
+}
+export type PaymentChange = Awaited<ReturnType<typeof listPaymentChanges>>[number];
 
 // ─── Lectura ─────────────────────────────────────────────────────────────────
 
@@ -731,13 +898,21 @@ export async function findCustomerByDocument(db: Db, documentNumber: string): Pr
   return fromWeb ? { ...fromWeb, email: withEmail?.email ?? null } : null;
 }
 
-/** Boletas, facturas y notas de crédito sin respuesta de SUNAT o rechazadas: el menú avisa cuántas hay. */
+/**
+ * Boletas, facturas y notas de crédito sin respuesta de SUNAT o rechazadas, y ventas anuladas cuya baja SUNAT rechazó
+ * (el comprobante sigue vigente): el menú avisa cuántas hay.
+ */
 export async function countSunatIssues(db: Db) {
   const [[sales], [returns]] = await Promise.all([
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(posSales)
-      .where(and(eq(posSales.status, "pagada"), inArray(posSales.sunatStatus, ["pendiente", "rechazado"]))),
+      .where(
+        or(
+          and(eq(posSales.status, "pagada"), inArray(posSales.sunatStatus, ["pendiente", "rechazado"])),
+          and(eq(posSales.status, "anulada"), eq(posSales.sunatVoidStatus, "RECHAZADO")),
+        ),
+      ),
     db
       .select({ n: sql<number>`count(*)::int` })
       .from(posReturns)

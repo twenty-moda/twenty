@@ -17,17 +17,24 @@ const {
   getPosSale,
   listOpenSessions,
   openCashSession,
+  changeSalePayments,
+  countSunatIssues,
+  listPaymentChanges,
+  refreshPendingVoids,
   registerSale,
   retryPendingSunat,
+  retrySaleVoid,
   saleInputSchema,
   sendToSunat,
   voidSale,
 } = await import("./pos");
+const { SunatApiError } = await import("./sunat");
 const { emailPendingSaleReceipts, emailSaleReceipt, setSaleEmail } = await import("./receipt-emails");
 const { registerExpense, voidExpense } = await import("./expenses");
 const { getCashReport } = await import("./cash-report");
 const { listSaleReturns, registerReturn, retryPendingReturns, sendReturnToSunat } = await import("./pos-returns");
 type SunatClient = import("./sunat").SunatClient;
+type VoidResult = import("./sunat").VoidResult;
 
 let db: Db;
 let store: string;
@@ -240,6 +247,162 @@ describe("boleta y factura (SUNAT)", () => {
     expect(calls.void).toEqual([{ documento: "boleta", serie: "B005", numero: 1, motivo: "Error de talla" }]);
     const detail = await getPosSale(db, accepted.saleId);
     expect([detail?.status, detail?.sunatVoidStatus]).toEqual(["anulada", "PENDIENTE"]);
+  });
+});
+
+describe("baja de boletas en SUNAT", () => {
+  const acceptedBoleta = async () => {
+    const result = await sale({ documentType: "boleta" });
+    if (!result.ok) throw new Error("venta");
+    await sendToSunat(db, result.saleId, fakeSunat().client);
+    return result.saleId;
+  };
+  const voidedBy = (bajas: VoidResult[], status?: (ref: string) => VoidResult) => {
+    const calls = { void: [] as unknown[], status: [] as string[] };
+    const client: SunatClient = {
+      ...fakeSunat().client,
+      voidDocument: async (input) => {
+        calls.void.push(input);
+        return bajas.shift()!;
+      },
+      voidStatus: async (ref) => {
+        calls.status.push(ref);
+        return status!(ref);
+      },
+    };
+    return { client, calls };
+  };
+
+  it("si SUNAT rechaza la baja la venta no se anula y guarda el motivo; anular otra vez pide otra baja", async () => {
+    const saleId = await acceptedBoleta();
+    const { client, calls } = voidedBy([
+      { status: "RECHAZADO", code: "2663", message: "El documento indicado no existe", ref: "RC-20261219-1" },
+      { status: "ACEPTADO", code: "0", message: "El Resumen diario RC-20261219-2, ha sido aceptado", ref: "RC-20261219-2" },
+    ]);
+    expect(await voidSale(db, { saleId, reason: "Error en el pago", userId: null }, client)).toEqual({
+      ok: false,
+      message: "SUNAT rechazó la baja (código 2663): El documento indicado no existe. El comprobante sigue vigente en SUNAT. La venta no se anuló.",
+    });
+    let detail = await getPosSale(db, saleId);
+    expect([detail?.status, detail?.sunatVoidStatus, detail?.sunatVoidCode, detail?.sunatVoidMessage, detail?.sunatVoidRef]).toEqual([
+      "pagada",
+      "RECHAZADO",
+      "2663",
+      "El documento indicado no existe",
+      "RC-20261219-1",
+    ]);
+    expect(await stock()).toBe(2);
+
+    expect((await voidSale(db, { saleId, reason: "Error en el pago", userId: null }, client)).ok).toBe(true);
+    detail = await getPosSale(db, saleId);
+    expect([detail?.status, detail?.sunatVoidStatus, detail?.sunatVoidRef]).toEqual(["anulada", "ACEPTADO", "RC-20261219-2"]);
+    expect(await stock()).toBe(3);
+    expect(calls.void).toHaveLength(2);
+  });
+
+  it("con la caja cerrada no se pide la baja: la venta no se podría anular", async () => {
+    const saleId = await acceptedBoleta();
+    const session = (await getOpenSession(db, store, null))!;
+    await closeCashSession(db, { sessionId: session.id, countedCashCents: 10000, note: null, userId: null });
+    const { client, calls } = voidedBy([]);
+    expect(await voidSale(db, { saleId, reason: "Error en el pago", userId: null }, client)).toMatchObject({ ok: false });
+    expect(calls.void).toEqual([]);
+  });
+
+  it("una baja pendiente se consulta después; si SUNAT la rechaza, se vuelve a pedir desde la venta anulada", async () => {
+    const saleId = await acceptedBoleta();
+    const { client, calls } = voidedBy(
+      [
+        { status: "PENDIENTE", code: null, message: "El resumen diario fue recepcionado por SUNAT y está en proceso", ref: "RC-20261219-3" },
+        { status: "ACEPTADO", code: "0", message: "El Resumen diario RC-20261219-4, ha sido aceptado", ref: "RC-20261219-4" },
+      ],
+      (ref) => ({ status: "RECHAZADO", code: "2282", message: "Existe otro documento relacionado con diferencias en datos", ref }),
+    );
+    expect((await voidSale(db, { saleId, reason: "Error en el pago", userId: null }, client)).ok).toBe(true);
+    expect((await getPosSale(db, saleId))?.sunatVoidStatus).toBe("PENDIENTE");
+
+    expect(await refreshPendingVoids(db, client)).toEqual({ checked: 1, resolved: 1 });
+    expect(calls.status).toEqual(["RC-20261219-3"]);
+    let detail = await getPosSale(db, saleId);
+    expect([detail?.status, detail?.sunatVoidStatus, detail?.sunatVoidCode]).toEqual(["anulada", "RECHAZADO", "2282"]);
+    // Anulada aquí pero vigente en SUNAT: el menú lo avisa.
+    expect(await countSunatIssues(db)).toBe(1);
+
+    expect(await retrySaleVoid(db, saleId, client)).toEqual({ ok: true, status: "ACEPTADO", message: "El Resumen diario RC-20261219-4, ha sido aceptado" });
+    expect(calls.void).toEqual([
+      { documento: "boleta", serie: "B005", numero: 1, motivo: "Error en el pago" },
+      { documento: "boleta", serie: "B005", numero: 1, motivo: "Error en el pago" },
+    ]);
+    detail = await getPosSale(db, saleId);
+    expect([detail?.sunatVoidStatus, detail?.sunatVoidRef]).toEqual(["ACEPTADO", "RC-20261219-4"]);
+    expect(await countSunatIssues(db)).toBe(0);
+    // Ya aceptada: no se vuelve a pedir.
+    expect(await retrySaleVoid(db, saleId, client)).toMatchObject({ ok: true, status: "ACEPTADO" });
+    expect(calls.void).toHaveLength(2);
+    expect(await refreshPendingVoids(db, client)).toEqual({ checked: 0, resolved: 0 });
+  });
+
+  it("si la API dice que el comprobante ya está de baja, cuenta como aceptada", async () => {
+    const saleId = await acceptedBoleta();
+    const { client } = voidedBy([{ status: "RECHAZADO", code: "2663", message: "El documento indicado no existe", ref: "RC-20261219-5" }]);
+    await voidSale(db, { saleId, reason: "Error en el pago", userId: null }, client);
+    await db.update(schema.posSales).set({ status: "anulada" }).where(eq(schema.posSales.id, saleId));
+    const already: SunatClient = {
+      ...client,
+      voidDocument: async () => {
+        throw new SunatApiError("Boleta B005-1 ya fue anulada.", 400);
+      },
+    };
+    expect(await retrySaleVoid(db, saleId, already)).toEqual({ ok: true, status: "ACEPTADO", message: "Boleta B005-1 ya fue anulada." });
+  });
+});
+
+describe("cambiar el medio de pago", () => {
+  const yape = (amountCents: number, reference: string | null = null) => ({ method: "yape" as const, amountCents, receivedCents: null, reference });
+
+  it("de efectivo a Yape: la caja y su arqueo lo cuentan así, el vuelto se va y queda el historial", async () => {
+    const session = (await getOpenSession(db, store, null))!;
+    const result = await sale();
+    if (!result.ok) throw new Error("venta");
+    expect(await changeSalePayments(db, { saleId: result.saleId, userId: null, payments: [yape(7000, "123456")], reason: "Pagó con Yape" })).toEqual({ ok: true });
+    const detail = await getPosSale(db, result.saleId);
+    expect(detail?.payments.map((p) => [p.method, p.amountCents, p.receivedCents, p.reference])).toEqual([["yape", 7000, null, "123456"]]);
+    expect(detail?.changeCents).toBe(0);
+    const caja = await getCashSession(db, session.number);
+    expect([caja?.totals.methods.efectivo, caja?.totals.methods.yape]).toEqual([0, 7000]);
+    expect((await closeCashSession(db, { sessionId: session.id, countedCashCents: 10000, note: null, userId: null })).ok).toBe(true);
+    const changes = await listPaymentChanges(db, result.saleId);
+    expect(changes.map((c) => [c.before, c.after, c.reason])).toEqual([
+      [[{ method: "efectivo", amountCents: 7000, receivedCents: 10000, reference: null }], [{ method: "yape", amountCents: 7000, receivedCents: null, reference: "123456" }], "Pagó con Yape"],
+    ]);
+  });
+
+  it("los pagos nuevos suman el total; si quedan igual no cambia nada; una venta anulada no se cambia", async () => {
+    const result = await sale();
+    if (!result.ok) throw new Error("venta");
+    expect(await changeSalePayments(db, { saleId: result.saleId, userId: null, payments: [yape(6000)], reason: null })).toEqual({ ok: false, message: "Los pagos suman S/ 60 y el total es S/ 70." });
+    const same = [{ method: "efectivo" as const, amountCents: 7000, receivedCents: 10000, reference: null }];
+    expect(await changeSalePayments(db, { saleId: result.saleId, userId: null, payments: same, reason: null })).toEqual({ ok: false, message: "El pago quedó igual: no hay nada que cambiar." });
+    expect((await changeSalePayments(db, { saleId: result.saleId, userId: null, payments: [yape(3000), { method: "efectivo", amountCents: 4000, receivedCents: 5000, reference: null }], reason: null })).ok).toBe(true);
+    expect((await getPosSale(db, result.saleId))?.changeCents).toBe(1000);
+    expect((await voidSale(db, { saleId: result.saleId, reason: "Error", userId: null })).ok).toBe(true);
+    expect(await changeSalePayments(db, { saleId: result.saleId, userId: null, payments: [yape(7000)], reason: null })).toEqual({ ok: false, message: "La venta está anulada: su pago ya no cuenta en la caja." });
+    expect(await listPaymentChanges(db, result.saleId)).toHaveLength(1);
+  });
+
+  it("con la caja cerrada se cambia entre Yape, Plin, tarjeta y transferencia, pero no se mueve efectivo", async () => {
+    const session = (await getOpenSession(db, store, null))!;
+    const digital = await sale({ payments: [yape(7000)] });
+    const cash = await sale();
+    if (!digital.ok || !cash.ok) throw new Error("venta");
+    await closeCashSession(db, { sessionId: session.id, countedCashCents: 17000, note: null, userId: null });
+    expect(await changeSalePayments(db, { saleId: digital.saleId, userId: null, payments: [{ method: "plin", amountCents: 7000, receivedCents: null, reference: null }], reason: null })).toEqual({ ok: true });
+    expect(await changeSalePayments(db, { saleId: cash.saleId, userId: null, payments: [yape(7000)], reason: null })).toEqual({
+      ok: false,
+      message: "La caja #1 ya se cerró y su arqueo contó el efectivo: con la caja cerrada solo se cambia entre Yape, Plin, tarjeta y transferencia.",
+    });
+    const caja = await getCashSession(db, session.number);
+    expect([caja?.totals.methods.yape, caja?.totals.methods.plin, caja?.totals.methods.efectivo, caja?.expectedCashCents]).toEqual([0, 7000, 7000, 17000]);
   });
 });
 

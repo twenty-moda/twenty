@@ -33,9 +33,20 @@ export function SunatStatus({ sale, onUpdate }: { sale: PosSaleDetail; onUpdate?
         onUpdate?.(result.sale);
         return null;
       }}
-      badges={sale.sunatVoidStatus ? <Badge tone="neutral">Baja en SUNAT: {sale.sunatVoidStatus.toLowerCase()}</Badge> : null}
     />
   );
+}
+
+const VOID_STATUS: Record<string, { tone: "success" | "warning" | "danger"; label: string }> = {
+  ACEPTADO: { tone: "success", label: "Baja aceptada por SUNAT" },
+  PENDIENTE: { tone: "warning", label: "Baja en proceso en SUNAT" },
+  RECHAZADO: { tone: "danger", label: "Baja rechazada por SUNAT" },
+};
+
+/** Estado de la baja de la boleta o factura (al anular la venta). */
+export function VoidBadge({ status }: { status: string }) {
+  const info = VOID_STATUS[status.toUpperCase()];
+  return <Badge tone={info?.tone ?? "neutral"}>{info?.label ?? `Baja en SUNAT: ${status.toLowerCase()}`}</Badge>;
 }
 
 /** La nota de crédito de una devolución en SUNAT. */

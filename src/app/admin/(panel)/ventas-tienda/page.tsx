@@ -263,7 +263,11 @@ function SalesTable({ rows }: { rows: ReceiptSale[] }) {
                 </td>
                 <td className="px-3 py-3">
                   {sunat ? <Badge tone={sunat.tone}>{sunat.label}</Badge> : <span className="text-xs text-subtle">No va a SUNAT</span>}
-                  {s.sunatVoidStatus ? <span className="mt-1 block text-xs text-muted">Baja: {s.sunatVoidStatus.toLowerCase()}</span> : null}
+                  {s.sunatVoidStatus === "RECHAZADO" ? (
+                    <span className="mt-1 block text-xs text-danger">Baja rechazada: sigue vigente en SUNAT</span>
+                  ) : s.sunatVoidStatus ? (
+                    <span className="mt-1 block text-xs text-muted">Baja: {s.sunatVoidStatus === "PENDIENTE" ? "en proceso" : s.sunatVoidStatus.toLowerCase()}</span>
+                  ) : null}
                 </td>
                 <td className="px-3 py-3 text-xs text-muted">{methodsLabel(s.methods)}</td>
                 <td className="px-3 py-3 text-xs text-muted">{s.sellerName ?? "—"}</td>

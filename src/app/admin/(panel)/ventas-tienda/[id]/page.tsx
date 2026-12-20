@@ -9,14 +9,16 @@ import { getDb } from "@/server/db/client";
 import { getSiteSettings } from "@/server/services/content";
 import { listSaleGuides } from "@/server/services/dispatch-guides";
 import { sunatFromEnv } from "@/server/services/sunat";
-import { getPosSale, listOpenSessions } from "@/server/services/pos";
+import { getPosSale, listOpenSessions, listPaymentChanges } from "@/server/services/pos";
 import { listSaleReturns } from "@/server/services/pos-returns";
 import { requireStaff } from "../../../_lib/auth";
 import { SunatStatus } from "../sunat-status";
 import { ReprintButton, ReturnForm, VoidSaleForm } from "./sale-actions";
 import { SaleEmail } from "./sale-email";
 import { SaleGuides } from "./sale-guides";
+import { SalePayments } from "./sale-payments";
 import { SaleReturns } from "./sale-returns";
+import { SaleVoidStatus } from "./sale-void-status";
 
 export const metadata: Metadata = { title: "Venta en tienda" };
 // El admin se arma en el servidor en cada visita (lee la sesión): no se exige navegación instantánea.
@@ -29,7 +31,7 @@ export default async function StoreSalePage({ params }: PageProps<"/admin/ventas
   const { id } = await params;
   if (!UUID.test(id)) notFound();
   const db = getDb();
-  const [sale, settings, returns, guides] = await Promise.all([getPosSale(db, id), getSiteSettings(db), listSaleReturns(db, id), listSaleGuides(db, id)]);
+  const [sale, settings, returns, guides, paymentChanges] = await Promise.all([getPosSale(db, id), getSiteSettings(db), listSaleReturns(db, id), listSaleGuides(db, id), listPaymentChanges(db, id)]);
   if (!sale) notFound();
   const company = { legalName: settings.company.legalName, ruc: settings.company.ruc };
   const fontClass = `${displayFont.variable} ${monoFont.variable}`;
@@ -58,6 +60,17 @@ export default async function StoreSalePage({ params }: PageProps<"/admin/ventas
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-[1fr_auto]">
         <div className="space-y-4">
           {electronic ? <SunatStatus sale={sale} /> : null}
+          {electronic && sale.sunatVoidStatus ? (
+            <SaleVoidStatus
+              saleId={sale.id}
+              status={sale.sunatVoidStatus}
+              code={sale.sunatVoidCode}
+              message={sale.sunatVoidMessage}
+              voidRef={sale.sunatVoidRef}
+              voided={sale.status === "anulada"}
+              canRetry={me.role === "admin"}
+            />
+          ) : null}
           {sale.status === "pagada" ? (
             <SaleEmail saleId={sale.id} email={sale.customerEmail} emailedAt={sale.receiptEmailedAt} waiting={electronic && sale.sunatStatus !== "aceptado"} />
           ) : null}
@@ -73,6 +86,15 @@ export default async function StoreSalePage({ params }: PageProps<"/admin/ventas
               </p>
             </Card>
           ) : null}
+          {/* Pedido de TWENTY (19/12/2026): el admin corrige el medio de pago sin anular la venta. */}
+          <SalePayments
+            saleId={sale.id}
+            totalCents={sale.totalCents}
+            payments={sale.payments}
+            changes={paymentChanges}
+            canChange={me.role === "admin" && sale.status === "pagada"}
+            closedSessionNumber={sale.sessionClosedAt ? sale.sessionNumber : null}
+          />
           {electronic ? (
             <SaleGuides saleId={sale.id} guides={guides} canCreate={sale.status === "pagada" && sale.sunatStatus === "aceptado" && sunatFromEnv() !== null && lines.some((l) => l.returnedQty < l.soldQty)} />
           ) : null}

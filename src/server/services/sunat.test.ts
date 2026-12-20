@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { creditNotePayload, salePayload, sunatClient, SunatApiError, unitPrice, type PayloadSale } from "./sunat";
+import { creditNotePayload, parseVoidRef, salePayload, sunatClient, SunatApiError, unitPrice, type PayloadSale } from "./sunat";
 
 const sale = (over: Partial<PayloadSale> = {}): PayloadSale => ({
   documentType: "boleta",
@@ -130,6 +130,38 @@ describe("sunatClient", () => {
     expect(url).toBe("https://api/v1/sunat/dni/12345678");
     const missing = respond(404, { statusCode: 404, message: "No hay un contribuyente con el DNI 12345678 en el padrón de SUNAT" });
     expect(await sunatClient("https://api/v1", "k", missing).lookupDni("12345678")).toBeNull();
+  });
+
+  it("la baja trae el estado del resumen, el motivo de SUNAT y el resumen para volver a consultarla", async () => {
+    const bodies: unknown[] = [];
+    const urls: string[] = [];
+    const fetchImpl = (async (url: string, init: RequestInit) => {
+      urls.push(url);
+      bodies.push(JSON.parse(String(init.body)));
+      return new Response(
+        JSON.stringify({
+          success: true,
+          message: "El resumen diario presenta errores o datos incorrectos: El documento indicado no existe",
+          payload: { estado: "RECHAZADO", serie: "RC-20261219", numero: 3, ambiente: "produccion", sunat: { codigo: "2663", descripcion: "El documento indicado no existe", observaciones: [] } },
+        }),
+        { status: 200 },
+      );
+    }) as unknown as typeof fetch;
+    const client = sunatClient("https://api/v1", "k", fetchImpl);
+    const expected = { status: "RECHAZADO", code: "2663", message: "El documento indicado no existe", ref: "RC-20261219-3" };
+    expect(await client.voidDocument({ documento: "boleta", serie: "B005", numero: 349, motivo: "Error en el pago" })).toEqual(expected);
+    expect(await client.voidStatus!("RC-20261219-3")).toEqual(expected);
+    expect(urls).toEqual(["https://api/v1/sunat/voided", "https://api/v1/sunat/status"]);
+    expect(bodies).toEqual([
+      { motivo: "Error en el pago", documento_afectado: { documento: "boleta", serie: "B005", numero: 349 } },
+      { documento: "resumen_diario", serie: "RC-20261219", numero: 3 },
+    ]);
+  });
+
+  it("el resumen o la baja de una referencia", () => {
+    expect(parseVoidRef("RC-20261219-3")).toEqual({ documento: "resumen_diario", serie: "RC-20261219", numero: 3 });
+    expect(parseVoidRef("ra-20261219-12")).toEqual({ documento: "comunicacion_baja", serie: "RA-20261219", numero: 12 });
+    expect(parseVoidRef("B005-349")).toBeNull();
   });
 
   it("un error de validación de la API llega con su mensaje", async () => {

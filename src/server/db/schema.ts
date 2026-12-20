@@ -477,8 +477,15 @@ export const posSales = pgTable(
     sunatXmlUrl: text(),
     sunatCdrUrl: text(),
     sunatSentAt: timestamp({ withTimezone: true }),
-    /** Al anular una boleta o factura aceptada: estado de la baja en SUNAT (PENDIENTE hasta que SUNAT la procesa). */
+    /**
+     * Al anular una boleta o factura aceptada: estado de la baja en SUNAT (PENDIENTE hasta que SUNAT la procesa,
+     * ACEPTADO o RECHAZADO), con el código y el motivo de SUNAT y el resumen diario o la comunicación de baja que la
+     * llevó ("RC-20261219-1"), para volver a consultarla.
+     */
     sunatVoidStatus: text(),
+    sunatVoidCode: text(),
+    sunatVoidMessage: text(),
+    sunatVoidRef: text(),
     /** Precio de lista de las prendas. */
     subtotalCents: integer().notNull(),
     /** Promos "N x S/" (las mismas de la web). */
@@ -547,6 +554,27 @@ export const posPayments = pgTable(
   },
   (t) => [index("pos_payments_sale_idx").on(t.saleId), check("pos_payments_amount_positive", sql`${t.amountCents} > 0`)],
 );
+
+/**
+ * Cambios del medio de pago de una venta ya cobrada (pedido de TWENTY, 19/12/2026: se equivocaban de medio y anulaban
+ * la boleta para volver a venderla). Solo el admin; `before` y `after` guardan los pagos como estaban y como quedaron.
+ */
+export const posPaymentChanges = pgTable(
+  "pos_payment_changes",
+  {
+    id: uuid().primaryKey().defaultRandom(),
+    saleId: uuid()
+      .notNull()
+      .references(() => posSales.id, { onDelete: "cascade" }),
+    before: jsonb().$type<PaymentSnapshot[]>().notNull(),
+    after: jsonb().$type<PaymentSnapshot[]>().notNull(),
+    reason: text(),
+    userId: uuid().references(() => users.id, { onDelete: "set null" }),
+    createdAt: timestamps.createdAt,
+  },
+  (t) => [index("pos_payment_changes_sale_idx").on(t.saleId)],
+);
+export type PaymentSnapshot = { method: (typeof posPaymentMethod.enumValues)[number]; amountCents: number; receivedCents: number | null; reference: string | null };
 
 /**
  * Gastos de la tienda (pedido de TWENTY, 08/11/2026: como el «Listado de gastos» de Insaga). Si se pagan en efectivo

@@ -1,7 +1,7 @@
 import { connection } from "next/server";
 import { appUrl } from "@/lib/links";
 import { getDb } from "@/server/db/client";
-import { retryPendingSunat } from "@/server/services/pos";
+import { refreshPendingVoids, retryPendingSunat } from "@/server/services/pos";
 import { retryPendingReturns } from "@/server/services/pos-returns";
 import { retryPendingOrderReceipts } from "@/server/services/order-receipts";
 import { emailPendingOrderReceipts, emailPendingSaleReceipts } from "@/server/services/receipt-emails";
@@ -10,7 +10,7 @@ import { sunatFromEnv } from "@/server/services/sunat";
 /**
  * Vercel Cron (vercel.json, cada hora en el minuto 7, junto con el de pedidos vencidos: así despiertan la BD una sola
  * vez) con `Authorization: Bearer <CRON_SECRET>`: reenvía las
- * boletas, facturas y notas de crédito del punto de venta que quedaron pendientes, y manda por correo los comprobantes
+ * boletas, facturas y notas de crédito del punto de venta que quedaron pendientes, consulta las bajas pendientes y manda por correo los comprobantes
  * que ya se pueden mandar. El POS también lo hace después de cada venta.
  */
 export async function GET(request: Request) {
@@ -22,8 +22,10 @@ export async function GET(request: Request) {
   // Primero las ventas: una nota de crédito va contra un comprobante ya aceptado.
   const sales = await retryPendingSunat(db, client, { limit: 50 });
   const returns = await retryPendingReturns(db, client, { limit: 50 });
+  // Bajas de boletas y facturas que quedaron pendientes (SUNAT procesa el resumen por ticket).
+  const voids = await refreshPendingVoids(db, client, { limit: 50 });
   const web = await retryPendingOrderReceipts(db, client, { limit: 50 });
   const emails = await emailPendingSaleReceipts(db, appUrl(), { limit: 50 });
   const webEmails = await emailPendingOrderReceipts(db, appUrl(), { limit: 50 });
-  return Response.json({ sales, returns, web, emails, webEmails });
+  return Response.json({ sales, returns, voids, web, emails, webEmails });
 }
